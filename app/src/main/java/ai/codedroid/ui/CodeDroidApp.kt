@@ -1462,6 +1462,7 @@ private fun AgentScreen(
                     }) { Text("Erneut versuchen") }
                 }
             }
+        }
         LazyColumn(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)
