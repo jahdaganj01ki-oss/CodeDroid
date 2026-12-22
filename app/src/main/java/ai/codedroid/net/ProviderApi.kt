@@ -52,11 +52,10 @@ object ProviderApi {
      */
     private fun fetchOpenCodeServerModels(account: Account): List<ModelInfo> {
         val baseUrl = account.baseUrl.ifBlank { account.provider.defaultBaseUrl }.trimEnd('/')
-        val password = account.apiKey.ifBlank {
+        val password =
             if (baseUrl.contains("127.0.0.1") || baseUrl.contains("localhost")) {
                 ai.codedroid.agent.OpenCodeRuntime.PASSWORD
-            } else ""
-        }
+            } else account.apiKey
         val (code, body) = httpGetBasic("$baseUrl/api/model", password)
         if (code !in 200..299) {
             throw IllegalStateException(

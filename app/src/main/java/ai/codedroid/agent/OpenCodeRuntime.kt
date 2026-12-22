@@ -47,7 +47,8 @@ object OpenCodeRuntime {
     }
 
     /** True if the local OpenCode server answers its health endpoint. */
-    fun isHealthy(): Boolean = probe("/api/health") in 200..299
+    fun isHealthy(): Boolean =
+        probe("/api/model") in 200..299 || probe("/api/health") in 200..299
 
     fun diagnostics(): String =
         "Health=${probe("/api/health")}, Root=${probe("/")}, Modelle=${probe("/api/model")}" 

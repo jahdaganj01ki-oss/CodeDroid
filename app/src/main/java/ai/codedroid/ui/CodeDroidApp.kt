@@ -1178,7 +1178,12 @@ private fun SettingsScreen(
                             OutlinedButton(onClick = {
                                 testResults.value = testResults.value + (account.id to "Teste …")
                                 scope.launch {
-                                    val result = withContext(Dispatchers.IO) { ProviderApi.testConnection(account) }
+                                    val result = withContext(Dispatchers.IO) {
+                                        if (account.provider == ProviderKind.OPENCODE_SERVER) {
+                                            OpenCodeRuntime.ensureStarted(context)
+                                        }
+                                        ProviderApi.testConnection(account)
+                                    }
                                     testResults.value = testResults.value + (account.id to result)
                                 }
                             }) { Text("Verbindung testen") }
