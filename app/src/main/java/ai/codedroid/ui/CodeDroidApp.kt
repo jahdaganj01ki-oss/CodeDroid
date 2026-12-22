@@ -419,27 +419,7 @@ private fun ProjectsScreen(
                 style = MaterialTheme.typography.bodySmall
             )
         }
-        status?.let { currentStatus ->
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    currentStatus,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.weight(1f)
-                )
-                if (currentStatus.startsWith("Fehler") && !sending) {
-                    TextButton(onClick = {
-                        val lastUser = messages.lastOrNull { it.role == "user" }
-                            ?.content?.substringBefore("\n\nAnhänge:")
-                        if (!lastUser.isNullOrBlank()) {
-                            input = lastUser
-                            status = "Nachricht wiederhergestellt — auf Senden tippen."
-                        }
-                    }) { Text("Erneut versuchen") }
-                }
-            }
+        status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
         if (projects.isEmpty()) {
             Text("Noch keine Projekte.")
@@ -1461,7 +1441,27 @@ private fun AgentScreen(
                 OutlinedButton(onClick = onPickModel) { Text("Modell wählen") }
             }
         }
-        status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        status?.let { currentStatus ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    currentStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f)
+                )
+                if (currentStatus.startsWith("Fehler") && !sending) {
+                    TextButton(onClick = {
+                        val lastUser = messages.lastOrNull { it.role == "user" }
+                            ?.content?.substringBefore("\n\nAnhänge:")
+                        if (!lastUser.isNullOrBlank()) {
+                            input = lastUser
+                            status = "Nachricht wiederhergestellt — auf Senden tippen."
+                        }
+                    }) { Text("Erneut versuchen") }
+                }
+            }
         LazyColumn(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)
