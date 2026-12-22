@@ -73,7 +73,8 @@ class Store(context: Context) {
                     .getOrDefault(ProviderKind.OPENROUTER),
                 name = o.optString("name"),
                 baseUrl = o.optString("baseUrl"),
-                apiKey = Crypto.decrypt(o.optString("apiKey"))
+                apiKey = Crypto.decrypt(o.optString("apiKey")),
+                displayProvider = o.optString("displayProvider")
             )
         }
     }
@@ -88,6 +89,7 @@ class Store(context: Context) {
                     .put("name", account.name)
                     .put("baseUrl", account.baseUrl)
                     .put("apiKey", Crypto.encrypt(account.apiKey))
+                    .put("displayProvider", account.displayProvider)
             )
         }
         prefs.edit().putString("accounts", array.toString()).apply()

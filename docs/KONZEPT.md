@@ -66,6 +66,18 @@ außerhalb von OpenCode laufen, entscheidet der Provider. Mit eigenem
 (bezahltem) Zen-Key gelten die normalen Bedingungen. Bei Ablehnung greift die
 Account-/Modell-Fallback-Logik statt eines Abbruchs der ganzen Aufgabe.
 
+Zusätzlich gibt es eine durchsuchbare Preset-Liste mit weiteren
+OpenAI-kompatiblen Providern, die zum Programmieren nützlich sind
+(ausgewählt aus https://github.com/KhairallahA/awesome-free-ai, Stand
+2026-12-22): u. a. Groq, Google AI Studio (Gemini), Cerebras, Z.ai (GLM
+Flash), SiliconFlow, Together AI, Cohere, Requesty, Routeway, Nous Portal,
+Vercel AI Gateway, AIHubMix, AnyAPI, BazaarLink, Inferbase, Munito AI,
+Synap, Gonka Broker, BlockRun und OVHcloud (ohne Key), etablierte Provider
+mit Start-Credits (Novita, Nscale, Regolo u. a.) sowie lokale Server
+(Ollama, LM Studio, Jan, LocalAI, LiteLLM). Weggelassen wurden reine
+Bild-/Voice-/Embedding-Dienste, regionbeschränkte Angebote und Dienste,
+die alle Prompts loggen.
+
 ## Accounts und Wechselstrategien
 
 - Jeder Provider kann **mehrere Accounts** haben: mehrere API-Keys, mehrere

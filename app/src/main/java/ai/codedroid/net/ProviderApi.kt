@@ -30,7 +30,7 @@ object ProviderApi {
     fun fetchModels(account: Account?): List<ModelInfo> {
         val baseUrl = (account?.baseUrl?.ifBlank { account.provider.defaultBaseUrl }
             ?: ProviderKind.OPENROUTER.defaultBaseUrl).trimEnd('/')
-        val label = account?.provider?.label ?: ProviderKind.OPENROUTER.label
+        val label = account?.providerLabel ?: ProviderKind.OPENROUTER.label
         val (code, body) = httpGet("$baseUrl/models", account?.apiKey ?: "")
         if (code !in 200..299) {
             throw IllegalStateException("HTTP $code beim Laden der Modelle")

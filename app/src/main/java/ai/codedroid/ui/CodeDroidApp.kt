@@ -50,6 +50,8 @@ import ai.codedroid.data.AppSettings
 import ai.codedroid.data.ModelInfo
 import ai.codedroid.data.Project
 import ai.codedroid.data.ProviderKind
+import ai.codedroid.data.ProviderPreset
+import ai.codedroid.data.ProviderPresets
 import ai.codedroid.data.Template
 import ai.codedroid.data.ReasoningEffort
 import ai.codedroid.data.Store
@@ -623,7 +625,7 @@ private fun AgentScreen(
     }
 
     fun orderedAccounts(): List<Account> {
-        val candidates = accounts.filter { it.provider.label == settings.selectedProviderLabel }
+        val candidates = accounts.filter { it.providerLabel == settings.selectedProviderLabel }
         return when (settings.switchStrategy) {
             SwitchStrategy.MANUAL -> candidates.take(1)
             SwitchStrategy.ROUND_ROBIN -> {
@@ -1127,7 +1129,7 @@ private fun SettingsScreen(
             accounts.forEach { account ->
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("${account.provider.label} · ${account.name}", style = MaterialTheme.typography.titleSmall)
+                        Text("${account.providerLabel} · ${account.name}", style = MaterialTheme.typography.titleSmall)
                         Text(account.baseUrl.ifBlank { account.provider.defaultBaseUrl }, style = MaterialTheme.typography.bodySmall)
                         testResults.value[account.id]?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1294,21 +1296,46 @@ private fun SettingsGroup(title: String, content: @Composable () -> Unit) {
 
 @Composable
 private fun AddAccountDialog(onDismiss: () -> Unit, onAdd: (Account) -> Unit) {
-    var provider by remember { mutableStateOf(ProviderKind.OPENROUTER) }
+    var preset by remember { mutableStateOf(ProviderPresets.all.first()) }
+    var presetQuery by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var baseUrl by remember { mutableStateOf("") }
     var cloudflareAccountId by remember { mutableStateOf("") }
     var apiKey by remember { mutableStateOf("") }
+
+    val filteredPresets = ProviderPresets.all.filter {
+        presetQuery.isBlank() || it.name.contains(presetQuery, true) ||
+            it.note.contains(presetQuery, true)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Account hinzufügen") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ProviderKind.entries.chunked(2).forEach { rowEntries ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        rowEntries.forEach { entry ->
-                            Chip(entry.label, provider == entry) { provider = entry }
+                OutlinedTextField(
+                    value = presetQuery,
+                    onValueChange = { presetQuery = it },
+                    label = { Text("Provider suchen (${ProviderPresets.all.size} Presets)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(modifier = Modifier.height(180.dp)) {
+                    items(filteredPresets) { entry ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    preset = entry
+                                    baseUrl = entry.baseUrl
+                                }
+                                .padding(vertical = 6.dp)
+                        ) {
+                            Text(
+                                (if (entry == preset) "✓ " else "") + entry.name,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(entry.note, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -1316,30 +1343,36 @@ private fun AddAccountDialog(onDismiss: () -> Unit, onAdd: (Account) -> Unit) {
                     value = name,
                     onValueChange = { name = it },
                     label = { Text("Name (z. B. Haupt-Account)") },
-                    singleLine = true
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
                 )
-                if (provider == ProviderKind.GENERIC) {
+                if (preset.editableBaseUrl) {
                     OutlinedTextField(
                         value = baseUrl,
                         onValueChange = { baseUrl = it },
                         label = { Text("Base-URL (https://…/v1)") },
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
-                if (provider == ProviderKind.CLOUDFLARE) {
+                if (preset.kind == ProviderKind.CLOUDFLARE) {
                     OutlinedTextField(
                         value = cloudflareAccountId,
                         onValueChange = { cloudflareAccountId = it },
                         label = { Text("Cloudflare Account-ID") },
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
-                    label = { Text("API-Key") },
+                    label = {
+                        Text(if (preset.keyOptional) "API-Key (optional)" else "API-Key")
+                    },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation()
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         },
@@ -1349,22 +1382,23 @@ private fun AddAccountDialog(onDismiss: () -> Unit, onAdd: (Account) -> Unit) {
                     onAdd(
                         Account(
                             id = UUID.randomUUID().toString(),
-                            provider = provider,
-                            name = name.ifBlank { provider.label },
-                            baseUrl = when (provider) {
-                                ProviderKind.GENERIC -> baseUrl.trim()
-                                ProviderKind.CLOUDFLARE ->
+                            provider = preset.kind,
+                            name = name.ifBlank { preset.name },
+                            baseUrl = when {
+                                preset.kind == ProviderKind.CLOUDFLARE ->
                                     "https://api.cloudflare.com/client/v4/accounts/" +
                                         cloudflareAccountId.trim() + "/ai/v1"
-                                else -> provider.defaultBaseUrl
+                                preset.editableBaseUrl -> baseUrl.trim()
+                                else -> preset.baseUrl
                             },
-                            apiKey = apiKey.trim()
+                            apiKey = apiKey.trim(),
+                            displayProvider = preset.name
                         )
                     )
                 },
-                enabled = apiKey.isNotBlank() &&
-                    (provider != ProviderKind.GENERIC || baseUrl.isNotBlank()) &&
-                    (provider != ProviderKind.CLOUDFLARE || cloudflareAccountId.isNotBlank())
+                enabled = (preset.keyOptional || apiKey.isNotBlank()) &&
+                    (!preset.editableBaseUrl || baseUrl.isNotBlank()) &&
+                    (preset.kind != ProviderKind.CLOUDFLARE || cloudflareAccountId.isNotBlank())
             ) { Text("Speichern") }
         },
         dismissButton = {

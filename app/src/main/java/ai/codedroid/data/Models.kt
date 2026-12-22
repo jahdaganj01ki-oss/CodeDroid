@@ -14,8 +14,12 @@ data class Account(
     val provider: ProviderKind,
     val name: String,
     val baseUrl: String,
-    val apiKey: String
-)
+    val apiKey: String,
+    val displayProvider: String = ""
+) {
+    /** Grouping label in the model picker (preset name for generic providers). */
+    val providerLabel: String get() = displayProvider.ifBlank { provider.label }
+}
 
 data class ModelInfo(
     val id: String,
