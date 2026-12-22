@@ -97,6 +97,9 @@ import ai.codedroid.net.GitHubRepo
 import ai.codedroid.net.ChatException
 import ai.codedroid.net.ChatMessage
 import ai.codedroid.net.ProviderApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -118,8 +121,8 @@ fun CodeDroidApp() {
     var tab by remember { mutableStateOf(Tab.AGENT) }
     var accounts by remember { mutableStateOf(store.loadAccounts()) }
     var settings by remember { mutableStateOf(store.loadSettings()) }
-    var models by remember { mutableStateOf<List<ModelInfo>>(emptyList()) }
-    var modelsLoading by remember { mutableStateOf(true) }
+    var models by remember { mutableStateOf(store.loadCachedModels()) }
+    var modelsLoading by remember { mutableStateOf(models.isEmpty()) }
     var modelsError by remember { mutableStateOf<String?>(null) }
     var projects by remember { mutableStateOf(store.loadProjects()) }
     var selectedProjectId by remember { mutableStateOf(store.loadSelectedProjectId()) }
@@ -137,28 +140,40 @@ fun CodeDroidApp() {
         scope.launch {
             try {
                 val loaded = withContext(Dispatchers.IO) {
-                    val all = mutableListOf<ModelInfo>()
-                    // Public catalogs without an account: OpenRouter and OpenCode Zen.
-                    if (accounts.none { it.provider == ProviderKind.OPENROUTER }) {
-                        runCatching { all += ProviderApi.fetchModels(null) }
-                    }
-                    if (accounts.none { it.provider == ProviderKind.OPENCODE_ZEN }) {
-                        runCatching {
-                            all += ProviderApi.fetchModels(
-                                Account("", ProviderKind.OPENCODE_ZEN, "", ProviderKind.OPENCODE_ZEN.defaultBaseUrl, "")
-                            )
-                        }
-                    }
-                    // One catalog per configured account, deduplicated per provider.
                     if (accounts.any { it.provider == ProviderKind.OPENCODE_SERVER }) {
                         runCatching { OpenCodeRuntime.ensureStarted(context) }
                     }
-                    accounts.forEach { account ->
-                        runCatching { all += ProviderApi.fetchModels(account) }
+                    coroutineScope {
+                        val jobs = mutableListOf<kotlinx.coroutines.Deferred<List<ModelInfo>>>()
+                        if (accounts.none { it.provider == ProviderKind.OPENROUTER }) {
+                            jobs += async {
+                                runCatching { ProviderApi.fetchModels(null) }
+                                    .getOrDefault(emptyList())
+                            }
+                        }
+                        if (accounts.none { it.provider == ProviderKind.OPENCODE_ZEN }) {
+                            jobs += async {
+                                runCatching {
+                                    ProviderApi.fetchModels(
+                                        Account("", ProviderKind.OPENCODE_ZEN, "", ProviderKind.OPENCODE_ZEN.defaultBaseUrl, "")
+                                    )
+                                }.getOrDefault(emptyList())
+                            }
+                        }
+                        accounts.forEach { account ->
+                            jobs += async {
+                                runCatching { ProviderApi.fetchModels(account) }
+                                    .getOrDefault(emptyList())
+                            }
+                        }
+                        jobs.awaitAll().flatten()
+                            .distinctBy { it.providerLabel + "|" + it.id }
                     }
-                    all.distinctBy { it.providerLabel + "|" + it.id }
                 }
-                models = loaded
+                if (loaded.isNotEmpty()) {
+                    models = loaded
+                    store.saveCachedModels(loaded)
+                }
             } catch (e: Exception) {
                 modelsError = e.message ?: "Modelle konnten nicht geladen werden"
             } finally {
@@ -167,7 +182,14 @@ fun CodeDroidApp() {
         }
     }
 
-    LaunchedEffect(Unit) { reloadModels() }
+    LaunchedEffect(Unit) {
+        reloadModels()
+        if (accounts.any { it.provider == ProviderKind.OPENCODE_SERVER }) {
+            withContext(Dispatchers.IO) {
+                runCatching { OpenCodeRuntime.ensureStarted(context) }
+            }
+        }
+    }
 
     CodeDroidTheme(settings) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -397,7 +419,28 @@ private fun ProjectsScreen(
                 style = MaterialTheme.typography.bodySmall
             )
         }
-        status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        status?.let { currentStatus ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    currentStatus,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f)
+                )
+                if (currentStatus.startsWith("Fehler") && !sending) {
+                    TextButton(onClick = {
+                        val lastUser = messages.lastOrNull { it.role == "user" }
+                            ?.content?.substringBefore("\n\nAnhänge:")
+                        if (!lastUser.isNullOrBlank()) {
+                            input = lastUser
+                            status = "Nachricht wiederhergestellt — auf Senden tippen."
+                        }
+                    }) { Text("Erneut versuchen") }
+                }
+            }
+        }
         if (projects.isEmpty()) {
             Text("Noch keine Projekte.")
         }
@@ -715,17 +758,31 @@ private fun AgentScreen(
     onSettingsChange: (AppSettings) -> Unit,
     onPickModel: () -> Unit
 ) {
+    val context = LocalContext.current
     var mode by remember { mutableStateOf(AgentMode.ASK) }
     var input by remember { mutableStateOf("") }
-    var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
     var sending by remember { mutableStateOf(false) }
+    var messages by remember(project?.id) {
+        mutableStateOf(
+            Store(context).loadChat(project?.id ?: "")
+                .map { (role, content) -> ChatMessage(role, content) }
+        )
+    }
+    LaunchedEffect(messages, sending) {
+        if (!sending) {
+            Store(context).saveChat(
+                project?.id ?: "",
+                messages.filter { it.content.isNotBlank() }
+                    .map { it.role to it.content }
+            )
+        }
+    }
     var status by remember { mutableStateOf<String?>(null) }
     var roundRobinIndex by remember { mutableStateOf(0) }
     var pendingBuild by remember { mutableStateOf<PendingBuild?>(null) }
     val scope = rememberCoroutineScope()
     var sendJob by remember { mutableStateOf<Job?>(null) }
     var attachments by remember { mutableStateOf<List<Attachment>>(emptyList()) }
-    val context = LocalContext.current
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -802,14 +859,34 @@ private fun AgentScreen(
         }
     }
 
+    val pendingContent = StringBuilder()
+    val pendingReasoning = StringBuilder()
+    var flushScheduled = false
+
     fun appendToLast(contentDelta: String, reasoningDelta: String) {
+        synchronized(pendingContent) {
+            pendingContent.append(contentDelta)
+            pendingReasoning.append(reasoningDelta)
+            if (flushScheduled) return
+            flushScheduled = true
+        }
         scope.launch(Dispatchers.Main) {
+            delay(50)
+            val content: String
+            val reasoning: String
+            synchronized(pendingContent) {
+                content = pendingContent.toString()
+                reasoning = pendingReasoning.toString()
+                pendingContent.setLength(0)
+                pendingReasoning.setLength(0)
+                flushScheduled = false
+            }
             val current = messages
-            if (current.isNotEmpty()) {
+            if (current.isNotEmpty() && (content.isNotEmpty() || reasoning.isNotEmpty())) {
                 val last = current.last()
                 messages = current.dropLast(1) + last.copy(
-                    content = last.content + contentDelta,
-                    reasoning = last.reasoning + reasoningDelta
+                    content = last.content + content,
+                    reasoning = last.reasoning + reasoning
                 )
             }
         }
@@ -1137,7 +1214,7 @@ private fun AgentScreen(
             status = "Commit ${commitSha.take(7)} gepusht — Build läuft …"
             var run: ActionsRun? = null
             for (attempt in 0 until 48) {
-                delay(15_000)
+                delay(if (attempt < 4) 8_000 else if (attempt < 12) 15_000 else 25_000)
                 val runs = withContext(Dispatchers.IO) {
                     GitHubApi.listActionsRuns(githubToken, currentProject.owner, currentProject.repo)
                 }
@@ -1232,14 +1309,19 @@ private fun AgentScreen(
                     val paths = GitHubApi.listFiles(
                         githubToken, currentProject.owner, currentProject.repo, currentProject.branch
                     ).filter { BuildEngine.isTextFile(it) }.take(60)
-                    paths.associateWith { path ->
-                        runCatching {
-                            GitHubApi.readFile(
-                                githubToken, currentProject.owner, currentProject.repo,
-                                currentProject.branch, path
-                            )
-                        }.getOrDefault("")
-                    }.filterValues { it.isNotEmpty() && it.length < 60_000 }
+                    coroutineScope {
+                        paths.map { path ->
+                            async {
+                                path to runCatching {
+                                    GitHubApi.readFile(
+                                        githubToken, currentProject.owner, currentProject.repo,
+                                        currentProject.branch, path
+                                    )
+                                }.getOrDefault("")
+                            }
+                        }.awaitAll().toMap()
+                            .filterValues { it.isNotEmpty() && it.length < 60_000 }
+                    }
                 }
                 status = null
                 val lastPlan = history.lastOrNull { it.role == "assistant" }?.content

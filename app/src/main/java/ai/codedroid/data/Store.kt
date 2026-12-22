@@ -202,4 +202,65 @@ class Store(context: Context) {
             map.entries.joinToString("\n") { "${it.key}=${it.value}" }
         ).apply()
     }
+
+    fun saveCachedModels(models: List<ModelInfo>) {
+        val array = JSONArray()
+        models.take(2000).forEach { model ->
+            array.put(
+                JSONObject()
+                    .put("id", model.id).put("name", model.name)
+                    .put("providerLabel", model.providerLabel)
+                    .put("contextLength", model.contextLength)
+                    .put("promptPrice", model.promptPrice)
+                    .put("completionPrice", model.completionPrice)
+                    .put("inputModalities", JSONArray(model.inputModalities))
+                    .put("supportedParameters", JSONArray(model.supportedParameters))
+                    .put("pricingKnown", model.pricingKnown)
+            )
+        }
+        prefs.edit().putString("cachedModels", array.toString()).apply()
+    }
+
+    fun loadCachedModels(): List<ModelInfo> {
+        val raw = prefs.getString("cachedModels", "[]") ?: "[]"
+        return runCatching {
+            val array = JSONArray(raw)
+            List(array.length()) { i ->
+                val o = array.getJSONObject(i)
+                fun strings(key: String): List<String> {
+                    val a = o.optJSONArray(key) ?: return emptyList()
+                    return List(a.length()) { j -> a.optString(j) }
+                }
+                ModelInfo(
+                    id = o.optString("id"), name = o.optString("name"),
+                    providerLabel = o.optString("providerLabel"),
+                    contextLength = o.optInt("contextLength"),
+                    promptPrice = o.optDouble("promptPrice"),
+                    completionPrice = o.optDouble("completionPrice"),
+                    inputModalities = strings("inputModalities"),
+                    supportedParameters = strings("supportedParameters"),
+                    pricingKnown = o.optBoolean("pricingKnown", true)
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveChat(projectId: String, messages: List<Pair<String, String>>) {
+        val array = JSONArray()
+        messages.takeLast(100).forEach { (role, content) ->
+            array.put(JSONObject().put("role", role).put("content", content))
+        }
+        prefs.edit().putString("chat_" + projectId.ifBlank { "global" }, array.toString()).apply()
+    }
+
+    fun loadChat(projectId: String): List<Pair<String, String>> {
+        val raw = prefs.getString("chat_" + projectId.ifBlank { "global" }, "[]") ?: "[]"
+        return runCatching {
+            val array = JSONArray(raw)
+            List(array.length()) { i ->
+                val o = array.getJSONObject(i)
+                o.optString("role") to o.optString("content")
+            }
+        }.getOrDefault(emptyList())
+    }
 }
