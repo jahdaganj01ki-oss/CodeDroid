@@ -29,20 +29,28 @@ object OpenCodeRuntime {
     fun logTail(context: Context, maxChars: Int = 2000): String =
         runCatching { logFile(context).readText().takeLast(maxChars) }.getOrDefault("")
 
-    /** True if the local OpenCode server answers its health endpoint. */
-    fun isHealthy(): Boolean = try {
-        val connection = URL("$BASE_URL/api/health").openConnection() as HttpURLConnection
-        connection.connectTimeout = 1500
-        connection.readTimeout = 1500
+    /** HTTP status of a local endpoint, or -1 on connection failure. */
+    fun probe(path: String): Int = try {
+        val connection = URL(BASE_URL + path).openConnection() as HttpURLConnection
+        connection.connectTimeout = 2000
+        connection.readTimeout = 5000
         val credentials = Base64.getEncoder()
             .encodeToString("opencode:$PASSWORD".toByteArray(Charsets.UTF_8))
         connection.setRequestProperty("Authorization", "Basic $credentials")
         val code = connection.responseCode
+        runCatching { connection.inputStream?.close() }
+        runCatching { connection.errorStream?.close() }
         connection.disconnect()
-        code in 200..299
+        code
     } catch (e: Exception) {
-        false
+        -1
     }
+
+    /** True if the local OpenCode server answers its health endpoint. */
+    fun isHealthy(): Boolean = probe("/api/health") in 200..299
+
+    fun diagnostics(): String =
+        "Health=${probe("/api/health")}, Root=${probe("/")}, Modelle=${probe("/api/model")}" 
 
     /**
      * Starts the embedded server if needed and waits until it answers.
@@ -57,6 +65,10 @@ object OpenCodeRuntime {
                 if (isHealthy()) return "OpenCode läuft auf dem Handy (Port 4097)."
                 if (!isRunning()) break
                 Thread.sleep(500)
+            }
+            if (isRunning()) {
+                return "OpenCode-Prozess läuft, antwortet aber nicht wie erwartet " +
+                    "(${diagnostics()}). Log: ${logTail(context, 800).trim()}"
             }
         }
         val binary = File(context.applicationInfo.nativeLibraryDir, "libopencode.so")
@@ -87,6 +99,7 @@ object OpenCodeRuntime {
                 put("TERM", "dumb")
                 put("OPENCODE_DISABLE_AUTOUPDATE", "1")
                 put("OPENCODE_SERVER_PASSWORD", PASSWORD)
+                put("OPENCODE_PASSWORD", PASSWORD)
                 put("OPENCODE_SERVER_USERNAME", "opencode")
             }
             process = builder.start()
@@ -97,7 +110,7 @@ object OpenCodeRuntime {
                 Thread.sleep(500)
             }
             val tail = logTail(context, 600).trim()
-            "OpenCode-Server antwortet noch nicht." +
+            "OpenCode-Server antwortet noch nicht (${diagnostics()})." +
                 if (tail.isNotBlank()) " Log: $tail" else ""
         } catch (e: Exception) {
             "OpenCode konnte nicht gestartet werden: ${e.message ?: e.javaClass.simpleName}"
