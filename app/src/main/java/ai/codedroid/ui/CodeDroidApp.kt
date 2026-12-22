@@ -1,5 +1,9 @@
 package ai.codedroid.ui
 
+import android.provider.OpenableColumns
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -58,6 +62,7 @@ import ai.codedroid.data.ReasoningEffort
 import ai.codedroid.data.Store
 import ai.codedroid.data.SwitchStrategy
 import ai.codedroid.net.ActionsRun
+import ai.codedroid.net.Attachment
 import ai.codedroid.net.ChatApi
 import ai.codedroid.net.GitHubApi
 import ai.codedroid.net.GitHubRepo
@@ -611,6 +616,52 @@ private fun AgentScreen(
     var pendingBuild by remember { mutableStateOf<PendingBuild?>(null) }
     val scope = rememberCoroutineScope()
     var sendJob by remember { mutableStateOf<Job?>(null) }
+    var attachments by remember { mutableStateOf<List<Attachment>>(emptyList()) }
+    val context = LocalContext.current
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                val loaded = withContext(Dispatchers.IO) {
+                    uris.mapNotNull { uri ->
+                        try {
+                            val resolver = context.contentResolver
+                            val mime = resolver.getType(uri) ?: "application/octet-stream"
+                            var name = "Datei"
+                            resolver.query(uri, null, null, null, null)?.use { cursor ->
+                                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (index >= 0 && cursor.moveToFirst()) {
+                                    name = cursor.getString(index) ?: name
+                                }
+                            }
+                            val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                                ?: return@mapNotNull null
+                            if (bytes.size > 10 * 1024 * 1024) return@mapNotNull null
+                            val textLike = mime.startsWith("text/") ||
+                                listOf(".md", ".txt", ".kt", ".kts", ".java", ".xml", ".json",
+                                    ".gradle", ".properties", ".py", ".js", ".ts", ".html",
+                                    ".css", ".csv", ".log").any { name.lowercase().endsWith(it) }
+                            if (textLike) {
+                                Attachment(name, mime, text = String(bytes, Charsets.UTF_8))
+                            } else {
+                                Attachment(
+                                    name, mime,
+                                    base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                                )
+                            }
+                        } catch (e: Exception) {
+                            null
+                        }
+                    }
+                }
+                attachments = (attachments + loaded).take(5)
+                if (loaded.size < uris.size) {
+                    status = "Einige Dateien konnten nicht geladen werden (max. 10 MB pro Datei)."
+                }
+            }
+        }
+    }
 
     fun systemPrompt(): String {
         val projectContext = project?.let {
@@ -904,7 +955,7 @@ private fun AgentScreen(
 
     fun send() {
         val text = input.trim()
-        if (text.isBlank() || sending) return
+        if ((text.isBlank() && attachments.isEmpty()) || sending) return
         if (settings.selectedModelId.isBlank()) {
             status = "Bitte zuerst ein Modell auswählen."
             return
@@ -915,7 +966,12 @@ private fun AgentScreen(
         }
         input = ""
         status = null
-        val history = messages + ChatMessage("user", text)
+        val sentAttachments = attachments
+        attachments = emptyList()
+        val displayText = text.ifBlank { "Bitte sieh dir die Anhänge an." } +
+            if (sentAttachments.isEmpty()) "" else
+                "\n\nAnhänge: " + sentAttachments.joinToString(", ") { it.name }
+        val history = messages + ChatMessage("user", displayText, attachments = sentAttachments)
         messages = history + ChatMessage("assistant", "")
         sending = true
         sendJob = scope.launch {
@@ -1023,6 +1079,15 @@ private fun AgentScreen(
                 }
             }
         }
+        if (attachments.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                attachments.forEach { attachment ->
+                    Chip(attachment.name + " ✕", true) {
+                        attachments = attachments - attachment
+                    }
+                }
+            }
+        }
         OutlinedTextField(
             value = input,
             onValueChange = { input = it },
@@ -1039,10 +1104,19 @@ private fun AgentScreen(
             minLines = 2,
             enabled = !sending
         )
-        if (sending) {
-            Button(onClick = { sendJob?.cancel() }) { Text("Stopp") }
-        } else {
-            Button(onClick = { send() }, enabled = input.isNotBlank()) { Text("Senden") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = { filePicker.launch(arrayOf("*/*")) },
+                enabled = !sending
+            ) { Text("Datei anhängen") }
+            if (sending) {
+                Button(onClick = { sendJob?.cancel() }) { Text("Stopp") }
+            } else {
+                Button(
+                    onClick = { send() },
+                    enabled = input.isNotBlank() || attachments.isNotEmpty()
+                ) { Text("Senden") }
+            }
         }
         Spacer(Modifier.height(8.dp))
     }

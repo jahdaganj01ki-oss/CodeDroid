@@ -12,10 +12,22 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Base64
 
+data class Attachment(
+    val name: String,
+    val mimeType: String,
+    val base64: String = "",
+    val text: String = ""
+) {
+    val isImage: Boolean get() = mimeType.startsWith("image/")
+    val isPdf: Boolean get() = mimeType == "application/pdf"
+    val dataUri: String get() = "data:$mimeType;base64,$base64"
+}
+
 data class ChatMessage(
     val role: String,
     val content: String,
-    val reasoning: String = ""
+    val reasoning: String = "",
+    val attachments: List<Attachment> = emptyList()
 )
 
 class ChatException(val httpCode: Int, message: String) : Exception(message) {
@@ -34,6 +46,99 @@ class ChatException(val httpCode: Int, message: String) : Exception(message) {
 }
 
 object ChatApi {
+
+
+    private fun textWithAttachments(message: ChatMessage): String {
+        val builder = StringBuilder(message.content)
+        message.attachments.forEach { attachment ->
+            if (attachment.text.isNotBlank()) {
+                builder.append("\n\n--- Datei: ").append(attachment.name).append(" ---\n")
+                builder.append(attachment.text.take(100_000))
+            }
+        }
+        return builder.toString()
+    }
+
+    /** OpenAI-compatible content: text plus image_url / file parts. */
+    private fun openAiContent(message: ChatMessage): Any {
+        val binary = message.attachments.filter { it.text.isBlank() && it.base64.isNotBlank() }
+        if (binary.isEmpty()) return textWithAttachments(message)
+        val parts = JSONArray()
+        parts.put(JSONObject().put("type", "text").put("text", textWithAttachments(message)))
+        binary.forEach { attachment ->
+            if (attachment.isImage) {
+                parts.put(
+                    JSONObject().put("type", "image_url")
+                        .put("image_url", JSONObject().put("url", attachment.dataUri))
+                )
+            } else {
+                parts.put(
+                    JSONObject().put("type", "file").put(
+                        "file",
+                        JSONObject().put("filename", attachment.name)
+                            .put("file_data", attachment.dataUri)
+                    )
+                )
+            }
+        }
+        return parts
+    }
+
+    /** OpenAI Responses content parts. */
+    private fun responsesContent(message: ChatMessage): Any {
+        val binary = message.attachments.filter { it.text.isBlank() && it.base64.isNotBlank() }
+        if (binary.isEmpty()) return textWithAttachments(message)
+        val parts = JSONArray()
+        parts.put(JSONObject().put("type", "input_text").put("text", textWithAttachments(message)))
+        binary.forEach { attachment ->
+            if (attachment.isImage) {
+                parts.put(
+                    JSONObject().put("type", "input_image")
+                        .put("image_url", attachment.dataUri)
+                )
+            } else {
+                parts.put(
+                    JSONObject().put("type", "input_file")
+                        .put("filename", attachment.name)
+                        .put("file_data", attachment.dataUri)
+                )
+            }
+        }
+        return parts
+    }
+
+    /** Anthropic Messages content blocks. */
+    private fun anthropicContent(message: ChatMessage): Any {
+        val binary = message.attachments.filter { it.text.isBlank() && it.base64.isNotBlank() }
+        if (binary.isEmpty()) return textWithAttachments(message)
+        val parts = JSONArray()
+        binary.forEach { attachment ->
+            when {
+                attachment.isImage -> parts.put(
+                    JSONObject().put("type", "image").put(
+                        "source",
+                        JSONObject().put("type", "base64")
+                            .put("media_type", attachment.mimeType)
+                            .put("data", attachment.base64)
+                    )
+                )
+                attachment.isPdf -> parts.put(
+                    JSONObject().put("type", "document").put(
+                        "source",
+                        JSONObject().put("type", "base64")
+                            .put("media_type", "application/pdf")
+                            .put("data", attachment.base64)
+                    )
+                )
+                else -> parts.put(
+                    JSONObject().put("type", "text")
+                        .put("text", "[Datei ${attachment.name} kann hier nicht direkt gelesen werden]")
+                )
+            }
+        }
+        parts.put(JSONObject().put("type", "text").put("text", textWithAttachments(message)))
+        return parts
+    }
 
     /**
      * Streams a chat answer. Most providers use OpenAI-compatible
@@ -149,11 +254,19 @@ object ChatApi {
         }
         try {
             val prompt = messages.joinToString("\n\n") { message ->
+                val binaryNotes = message.attachments
+                    .filter { it.text.isBlank() && it.base64.isNotBlank() }
+                    .joinToString("\n") {
+                        "[Anhang ${it.name} (${it.mimeType}) kann über den " +
+                            "OpenCode-Generate-Endpunkt nicht direkt gelesen werden]"
+                    }
+                val full = textWithAttachments(message) +
+                    if (binaryNotes.isBlank()) "" else "\n$binaryNotes"
                 when (message.role) {
-                    "system" -> message.content
-                    "user" -> "User:\n${message.content}"
-                    "assistant" -> "Assistant:\n${message.content}"
-                    else -> message.content
+                    "system" -> full
+                    "user" -> "User:\n$full"
+                    "assistant" -> "Assistant:\n$full"
+                    else -> full
                 }
             }
             val (code, body) = request(
@@ -258,7 +371,7 @@ object ChatApi {
                 "messages",
                 JSONArray().apply {
                     messages.forEach { message ->
-                        put(JSONObject().put("role", message.role).put("content", message.content))
+                        put(JSONObject().put("role", message.role).put("content", openAiContent(message)))
                     }
                 }
             )
@@ -306,7 +419,7 @@ object ChatApi {
                 "input",
                 JSONArray().apply {
                     messages.forEach { message ->
-                        put(JSONObject().put("role", message.role).put("content", message.content))
+                        put(JSONObject().put("role", message.role).put("content", responsesContent(message)))
                     }
                 }
             )
@@ -355,7 +468,7 @@ object ChatApi {
                 "messages",
                 JSONArray().apply {
                     messages.filter { it.role != "system" }.forEach { message ->
-                        put(JSONObject().put("role", message.role).put("content", message.content))
+                        put(JSONObject().put("role", message.role).put("content", anthropicContent(message)))
                     }
                 }
             )
