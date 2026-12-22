@@ -2,6 +2,10 @@ package ai.codedroid.data
 
 enum class ProviderKind(val label: String, val defaultBaseUrl: String) {
     OPENROUTER("OpenRouter", "https://openrouter.ai/api/v1"),
+    KILO("Kilo Gateway", "https://ai-gateway.kilo.ai/api/v1"),
+    NVIDIA("NVIDIA NIM", "https://integrate.api.nvidia.com/v1"),
+    OPENCODE_ZEN("OpenCode Zen", "https://opencode.ai/zen/v1"),
+    CLOUDFLARE("Cloudflare Workers AI", ""),
     GENERIC("OpenAI-kompatibel", "")
 }
 
@@ -21,13 +25,21 @@ data class ModelInfo(
     val promptPrice: Double,
     val completionPrice: Double,
     val inputModalities: List<String>,
-    val supportedParameters: List<String>
+    val supportedParameters: List<String>,
+    val pricingKnown: Boolean = true
 ) {
-    val isFree: Boolean get() = promptPrice == 0.0 && completionPrice == 0.0
-    val isVision: Boolean get() = inputModalities.any { it.equals("image", ignoreCase = true) }
+    val isFree: Boolean
+        get() = (pricingKnown && promptPrice == 0.0 && completionPrice == 0.0) ||
+            id.endsWith(":free") || id.endsWith("-free") || id.contains("/free") ||
+            id == "big-pickle"
+    val isVision: Boolean
+        get() = inputModalities.any { it.equals("image", ignoreCase = true) } ||
+            listOf("vision", "-vl", "llava", "pixtral").any { id.lowercase().contains(it) }
     val supportsTools: Boolean get() = supportedParameters.any { it == "tools" || it == "tool_choice" }
     val supportsReasoning: Boolean
-        get() = supportedParameters.any { it == "reasoning" || it == "include_reasoning" }
+        get() = supportedParameters.any { it == "reasoning" || it == "include_reasoning" } ||
+            listOf("reasoning", "thinking", "qwq", "deepseek-r", "-r1")
+                .any { id.lowercase().contains(it) }
 }
 
 enum class ReasoningEffort(val label: String, val apiValue: String?) {

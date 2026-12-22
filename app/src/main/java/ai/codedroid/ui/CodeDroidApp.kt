@@ -102,11 +102,22 @@ fun CodeDroidApp() {
             try {
                 val loaded = withContext(Dispatchers.IO) {
                     val all = mutableListOf<ModelInfo>()
-                    all += ProviderApi.fetchModels(accounts.firstOrNull { it.provider == ProviderKind.OPENROUTER })
-                    accounts.filter { it.provider == ProviderKind.GENERIC }.forEach { account ->
+                    // Public catalogs without an account: OpenRouter and OpenCode Zen.
+                    if (accounts.none { it.provider == ProviderKind.OPENROUTER }) {
+                        runCatching { all += ProviderApi.fetchModels(null) }
+                    }
+                    if (accounts.none { it.provider == ProviderKind.OPENCODE_ZEN }) {
+                        runCatching {
+                            all += ProviderApi.fetchModels(
+                                Account("", ProviderKind.OPENCODE_ZEN, "", ProviderKind.OPENCODE_ZEN.defaultBaseUrl, "")
+                            )
+                        }
+                    }
+                    // One catalog per configured account, deduplicated per provider.
+                    accounts.forEach { account ->
                         runCatching { all += ProviderApi.fetchModels(account) }
                     }
-                    all
+                    all.distinctBy { it.providerLabel + "|" + it.id }
                 }
                 models = loaded
             } catch (e: Exception) {
@@ -1286,6 +1297,7 @@ private fun AddAccountDialog(onDismiss: () -> Unit, onAdd: (Account) -> Unit) {
     var provider by remember { mutableStateOf(ProviderKind.OPENROUTER) }
     var name by remember { mutableStateOf("") }
     var baseUrl by remember { mutableStateOf("") }
+    var cloudflareAccountId by remember { mutableStateOf("") }
     var apiKey by remember { mutableStateOf("") }
 
     AlertDialog(
@@ -1293,9 +1305,11 @@ private fun AddAccountDialog(onDismiss: () -> Unit, onAdd: (Account) -> Unit) {
         title = { Text("Account hinzufügen") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ProviderKind.entries.forEach { entry ->
-                        Chip(entry.label, provider == entry) { provider = entry }
+                ProviderKind.entries.chunked(2).forEach { rowEntries ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        rowEntries.forEach { entry ->
+                            Chip(entry.label, provider == entry) { provider = entry }
+                        }
                     }
                 }
                 OutlinedTextField(
@@ -1309,6 +1323,14 @@ private fun AddAccountDialog(onDismiss: () -> Unit, onAdd: (Account) -> Unit) {
                         value = baseUrl,
                         onValueChange = { baseUrl = it },
                         label = { Text("Base-URL (https://…/v1)") },
+                        singleLine = true
+                    )
+                }
+                if (provider == ProviderKind.CLOUDFLARE) {
+                    OutlinedTextField(
+                        value = cloudflareAccountId,
+                        onValueChange = { cloudflareAccountId = it },
+                        label = { Text("Cloudflare Account-ID") },
                         singleLine = true
                     )
                 }
@@ -1329,14 +1351,20 @@ private fun AddAccountDialog(onDismiss: () -> Unit, onAdd: (Account) -> Unit) {
                             id = UUID.randomUUID().toString(),
                             provider = provider,
                             name = name.ifBlank { provider.label },
-                            baseUrl = if (provider == ProviderKind.GENERIC) baseUrl.trim()
-                            else provider.defaultBaseUrl,
+                            baseUrl = when (provider) {
+                                ProviderKind.GENERIC -> baseUrl.trim()
+                                ProviderKind.CLOUDFLARE ->
+                                    "https://api.cloudflare.com/client/v4/accounts/" +
+                                        cloudflareAccountId.trim() + "/ai/v1"
+                                else -> provider.defaultBaseUrl
+                            },
                             apiKey = apiKey.trim()
                         )
                     )
                 },
                 enabled = apiKey.isNotBlank() &&
-                    (provider == ProviderKind.OPENROUTER || baseUrl.isNotBlank())
+                    (provider != ProviderKind.GENERIC || baseUrl.isNotBlank()) &&
+                    (provider != ProviderKind.CLOUDFLARE || cloudflareAccountId.isNotBlank())
             ) { Text("Speichern") }
         },
         dismissButton = {

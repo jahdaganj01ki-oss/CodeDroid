@@ -64,11 +64,16 @@ object ProviderApi {
                     promptPrice = pricing?.optString("prompt")?.toDoubleOrNull() ?: 0.0,
                     completionPrice = pricing?.optString("completion")?.toDoubleOrNull() ?: 0.0,
                     inputModalities = modalities,
-                    supportedParameters = supported
+                    supportedParameters = supported,
+                    pricingKnown = pricing != null
                 )
             )
         }
-        return models.filter { it.id.isNotBlank() }.sortedBy { it.name.lowercase() }
+        val nonChat = listOf("embed", "rerank", "whisper", "tts", "text-to-speech", "image-generation", "moderation")
+        return models
+            .filter { it.id.isNotBlank() }
+            .filter { model -> nonChat.none { model.id.lowercase().contains(it) } }
+            .sortedBy { it.name.lowercase() }
     }
 
     /** Returns a human-readable result of a connection test. */
