@@ -66,10 +66,12 @@ object ProviderApi {
         val dataArray = root.optJSONArray("data")
             ?: root.optJSONArray("models")
             ?: root.optJSONObject("data")?.let { obj ->
-                org.json.JSONArray().apply {
-                    val keys = obj.keys()
-                    while (keys.hasNext()) put(obj.optJSONObject(keys.next()))
+                val array = org.json.JSONArray()
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    obj.optJSONObject(keys.next())?.let { array.put(it) }
                 }
+                array
             }
             ?: return emptyList()
         val all = mutableListOf<ModelInfo>()
