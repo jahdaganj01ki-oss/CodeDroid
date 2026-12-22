@@ -68,6 +68,10 @@ enum class AgentMode(val label: String) {
     BUILD("Build")
 }
 
+enum class ThemeMode(val label: String) {
+    SYSTEM("System"), LIGHT("Hell"), DARK("Dunkel"), AMOLED("AMOLED")
+}
+
 enum class AutoModelProfile(val label: String) {
     QUALITY("Qualität"), BALANCED("Ausgewogen"), SPEED("Geschwindigkeit")
 }
@@ -82,7 +86,12 @@ data class AppSettings(
     val diffApproval: Boolean = true,
     val fixLoopRounds: Int = 3,
     val autoFreeModel: Boolean = false,
-    val autoModelProfile: AutoModelProfile = AutoModelProfile.BALANCED
+    val autoModelProfile: AutoModelProfile = AutoModelProfile.BALANCED,
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    val accentArgb: Long = 0xFF7C4DFF,
+    val dynamicColor: Boolean = false,
+    val cornerDp: Int = 20,
+    val fontScalePct: Int = 100
 )
 
 data class Project(

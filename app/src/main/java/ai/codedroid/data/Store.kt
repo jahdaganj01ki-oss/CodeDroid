@@ -156,7 +156,14 @@ class Store(context: Context) {
         autoFreeModel = prefs.getBoolean("autoFreeModel", false),
         autoModelProfile = runCatching {
             AutoModelProfile.valueOf(prefs.getString("autoModelProfile", "BALANCED") ?: "BALANCED")
-        }.getOrDefault(AutoModelProfile.BALANCED)
+        }.getOrDefault(AutoModelProfile.BALANCED),
+        themeMode = runCatching {
+            ThemeMode.valueOf(prefs.getString("themeMode", "DARK") ?: "DARK")
+        }.getOrDefault(ThemeMode.DARK),
+        accentArgb = prefs.getLong("accentArgb", 0xFF7C4DFF),
+        dynamicColor = prefs.getBoolean("dynamicColor", false),
+        cornerDp = prefs.getInt("cornerDp", 20),
+        fontScalePct = prefs.getInt("fontScalePct", 100)
     )
 
     fun saveSettings(settings: AppSettings) {
@@ -171,6 +178,11 @@ class Store(context: Context) {
             .putInt("fixLoopRounds", settings.fixLoopRounds)
             .putBoolean("autoFreeModel", settings.autoFreeModel)
             .putString("autoModelProfile", settings.autoModelProfile.name)
+            .putString("themeMode", settings.themeMode.name)
+            .putLong("accentArgb", settings.accentArgb)
+            .putBoolean("dynamicColor", settings.dynamicColor)
+            .putInt("cornerDp", settings.cornerDp)
+            .putInt("fontScalePct", settings.fontScalePct)
             .apply()
     }
     /** Learned model health: key "provider|model" -> "failCount,lastFailMs,successCount". */

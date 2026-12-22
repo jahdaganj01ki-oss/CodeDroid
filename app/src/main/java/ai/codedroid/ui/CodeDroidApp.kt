@@ -5,6 +5,10 @@ import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,12 +23,27 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -42,16 +61,24 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import ai.codedroid.CodeDroidTheme
 import ai.codedroid.agent.BuildEngine
 import ai.codedroid.agent.OpenCodeRuntime
 import ai.codedroid.agent.ParsedChanges
 import ai.codedroid.data.Account
 import ai.codedroid.data.AgentMode
 import ai.codedroid.data.AutoModelProfile
+import ai.codedroid.data.ThemeMode
 import ai.codedroid.data.AppSettings
 import ai.codedroid.data.ModelInfo
 import ai.codedroid.data.Project
@@ -142,6 +169,8 @@ fun CodeDroidApp() {
 
     LaunchedEffect(Unit) { reloadModels() }
 
+    CodeDroidTheme(settings) {
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
     Scaffold(
         bottomBar = {
             NavigationBar {
@@ -149,7 +178,17 @@ fun CodeDroidApp() {
                     NavigationBarItem(
                         selected = tab == entry,
                         onClick = { tab = entry },
-                        icon = { Text(entry.label.take(1)) },
+                        icon = {
+                            Icon(
+                                imageVector = when (entry) {
+                                    Tab.PROJECTS -> Icons.Filled.Folder
+                                    Tab.AGENT -> Icons.Filled.SmartToy
+                                    Tab.MODELS -> Icons.Filled.Psychology
+                                    Tab.SETTINGS -> Icons.Filled.Settings
+                                },
+                                contentDescription = entry.label
+                            )
+                        },
                         label = { Text(entry.label) }
                     )
                 }
@@ -213,6 +252,72 @@ fun CodeDroidApp() {
             }
         }
     }
+    }
+    }
+}
+
+
+@Composable
+private fun MessageContent(content: String) {
+    val parts = content.split("```")
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        parts.forEachIndexed { index, part ->
+            if (part.isBlank()) return@forEachIndexed
+            if (index % 2 == 1) {
+                val code = part.substringAfter("\n", part).trimEnd()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            MaterialTheme.colorScheme.surfaceVariant,
+                            MaterialTheme.shapes.small
+                        )
+                        .horizontalScroll(rememberScrollState())
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        text = highlightCode(code),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            } else {
+                Text(part.trim(), style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+private fun highlightCode(code: String): AnnotatedString = buildAnnotatedString {
+    val keywords = setOf(
+        "fun", "val", "var", "class", "object", "interface", "if", "else", "when",
+        "for", "while", "return", "import", "package", "private", "public",
+        "suspend", "override", "data", "enum", "try", "catch", "null", "true",
+        "false", "this", "new", "void", "int", "string", "bool", "def", "async", "await"
+    )
+    val tokenRegex = Regex(
+        "(//[^\\n]*)|(\"[^\"]*\")|('[^']*')|\\b(\\d+)\\b|\\b([A-Za-z_][A-Za-z0-9_]*)\\b"
+    )
+    var last = 0
+    tokenRegex.findAll(code).forEach { match ->
+        if (match.range.first > last) append(code.substring(last, match.range.first))
+        val token = match.value
+        val color = when {
+            token.startsWith("//") -> Color(0xFF8A8A9E)
+            token.startsWith("\"") || token.startsWith("'") -> Color(0xFF7EE787)
+            token.first().isDigit() -> Color(0xFFFFA657)
+            token in keywords -> Color(0xFFC792EA)
+            token.first().isUpperCase() -> Color(0xFF79C0FF)
+            else -> null
+        }
+        if (color != null) {
+            withStyle(SpanStyle(color = color)) { append(token) }
+        } else {
+            append(token)
+        }
+        last = match.range.last + 1
+    }
+    if (last < code.length) append(code.substring(last))
 }
 
 @Composable
@@ -599,6 +704,7 @@ private data class PendingBuild(
     val currentFiles: Map<String, String>
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AgentScreen(
     accounts: List<Account>,
@@ -1210,8 +1316,16 @@ private fun AgentScreen(
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AgentMode.entries.forEach { entry ->
-                Chip(entry.label, mode == entry) { mode = entry }
+            SingleChoiceSegmentedButtonRow {
+                AgentMode.entries.forEachIndexed { index, entry ->
+                    SegmentedButton(
+                        selected = mode == entry,
+                        onClick = { mode = entry },
+                        shape = SegmentedButtonDefaults.itemShape(
+                            index = index, count = AgentMode.entries.size
+                        )
+                    ) { Text(entry.label) }
+                }
             }
             Spacer(Modifier.weight(1f))
             if (messages.isNotEmpty() && !sending) {
@@ -1271,23 +1385,38 @@ private fun AgentScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(messages) { message ->
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            if (message.role == "user") "Du" else "CodeDroid",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                        if (message.reasoning.isNotBlank() && !settings.reasoningExclude) {
+                val isUser = message.role == "user"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+                ) {
+                    Surface(
+                        modifier = Modifier.widthIn(max = 340.dp),
+                        shape = MaterialTheme.shapes.large,
+                        color = if (isUser) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceVariant,
+                        tonalElevation = 2.dp
+                    ) {
+                        Column(
+                            Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             Text(
-                                message.reasoning,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                if (isUser) "Du" else "CodeDroid",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            if (message.reasoning.isNotBlank() && !settings.reasoningExclude) {
+                                Text(
+                                    message.reasoning,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            MessageContent(
+                                message.content.ifBlank { if (sending) "…" else "" }
                             )
                         }
-                        Text(
-                            message.content.ifBlank { if (sending) "…" else "" },
-                            style = MaterialTheme.typography.bodyMedium
-                        )
                     }
                 }
             }
@@ -1346,18 +1475,34 @@ private fun AgentScreen(
             minLines = 2,
             enabled = !sending
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             OutlinedButton(
                 onClick = { filePicker.launch(arrayOf("*/*")) },
                 enabled = !sending
-            ) { Text("Datei anhängen") }
+            ) {
+                Icon(Icons.Filled.AttachFile, contentDescription = null)
+                Spacer(Modifier.widthIn(min = 6.dp))
+                Text("Anhängen")
+            }
+            Spacer(Modifier.weight(1f))
             if (sending) {
-                Button(onClick = { sendJob?.cancel() }) { Text("Stopp") }
+                Button(onClick = { sendJob?.cancel() }) {
+                    Icon(Icons.Filled.Stop, contentDescription = null)
+                    Spacer(Modifier.widthIn(min = 6.dp))
+                    Text("Stopp")
+                }
             } else {
                 Button(
                     onClick = { send() },
                     enabled = input.isNotBlank() || attachments.isNotEmpty()
-                ) { Text("Senden") }
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
+                    Spacer(Modifier.widthIn(min = 6.dp))
+                    Text("Senden")
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -1673,7 +1818,127 @@ private fun SettingsScreen(
             githubStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
         SettingsGroup("Darstellung") {
-            Text("Theme und Code-Schriftgröße kommen in M6.")
+            Text("Theme", style = MaterialTheme.typography.titleSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ThemeMode.entries.forEach { theme ->
+                    Chip(theme.label, settings.themeMode == theme) {
+                        onSettingsChange(settings.copy(themeMode = theme))
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Material You (Farben aus Hintergrundbild)")
+                Switch(
+                    checked = settings.dynamicColor,
+                    onCheckedChange = { onSettingsChange(settings.copy(dynamicColor = it)) }
+                )
+            }
+            Text("Akzentfarbe", style = MaterialTheme.typography.titleSmall)
+            val presets = listOf(
+                0xFF7C4DFFL, 0xFF00BFA5L, 0xFF00C853L, 0xFFFF6D00L,
+                0xFFFF4081L, 0xFF2979FFL, 0xFFFFD600L, 0xFF00E5FFL
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                presets.forEach { preset ->
+                    Surface(
+                        modifier = Modifier
+                            .widthIn(min = 36.dp)
+                            .height(36.dp)
+                            .clickable {
+                                onSettingsChange(
+                                    settings.copy(accentArgb = preset, dynamicColor = false)
+                                )
+                            },
+                        shape = MaterialTheme.shapes.small,
+                        color = Color(preset.toInt()),
+                        border = if (settings.accentArgb == preset && !settings.dynamicColor) {
+                            BorderStroke(3.dp, MaterialTheme.colorScheme.onSurface)
+                        } else null
+                    ) {}
+                }
+            }
+            var hue by remember(settings.accentArgb) {
+                mutableStateOf(
+                    android.graphics.Color.colorToHSV(
+                        settings.accentArgb.toInt(), FloatArray(3)
+                    ).let { FloatArray(3).also { hsv ->
+                        android.graphics.Color.colorToHSV(settings.accentArgb.toInt(), hsv)
+                    }[0] }
+                )
+            }
+            var saturation by remember(settings.accentArgb) {
+                mutableStateOf(
+                    FloatArray(3).also { hsv ->
+                        android.graphics.Color.colorToHSV(settings.accentArgb.toInt(), hsv)
+                    }[1]
+                )
+            }
+            var value by remember(settings.accentArgb) {
+                mutableStateOf(
+                    FloatArray(3).also { hsv ->
+                        android.graphics.Color.colorToHSV(settings.accentArgb.toInt(), hsv)
+                    }[2]
+                )
+            }
+            fun applyHsv() {
+                val argb = android.graphics.Color.HSVToColor(
+                    floatArrayOf(hue, saturation, value)
+                )
+                onSettingsChange(
+                    settings.copy(accentArgb = argb.toLong() and 0xFFFFFFFFL, dynamicColor = false)
+                )
+            }
+            Text("Farbton: ${hue.toInt()}°", style = MaterialTheme.typography.bodySmall)
+            Slider(
+                value = hue, onValueChange = { hue = it },
+                onValueChangeFinished = { applyHsv() }, valueRange = 0f..360f
+            )
+            Text("Sättigung: ${(saturation * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+            Slider(
+                value = saturation, onValueChange = { saturation = it },
+                onValueChangeFinished = { applyHsv() }, valueRange = 0f..1f
+            )
+            Text("Helligkeit: ${(value * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+            Slider(
+                value = value, onValueChange = { value = it },
+                onValueChangeFinished = { applyHsv() }, valueRange = 0.2f..1f
+            )
+            Text("Eckenradius: ${settings.cornerDp} dp", style = MaterialTheme.typography.bodySmall)
+            Slider(
+                value = settings.cornerDp.toFloat(),
+                onValueChange = {
+                    onSettingsChange(settings.copy(cornerDp = it.toInt()))
+                },
+                valueRange = 0f..36f
+            )
+            Text("Schriftgröße: ${settings.fontScalePct}%", style = MaterialTheme.typography.bodySmall)
+            Slider(
+                value = settings.fontScalePct.toFloat(),
+                onValueChange = {
+                    onSettingsChange(settings.copy(fontScalePct = it.toInt()))
+                },
+                valueRange = 80f..130f
+            )
+            Card(Modifier.fillMaxWidth()) {
+                Column(
+                    Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Vorschau", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "So sieht CodeDroid mit deinen Farben aus.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {}) { Text("Button") }
+                        OutlinedButton(onClick = {}) { Text("Sekundär") }
+                    }
+                }
+            }
         }
         SettingsGroup("Daten & Sicherheit") {
             Text("API-Keys werden mit dem Android Keystore verschlüsselt auf dem Gerät gespeichert.")
