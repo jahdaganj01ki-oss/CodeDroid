@@ -46,11 +46,16 @@ import ai.codedroid.data.Account
 import ai.codedroid.data.AgentMode
 import ai.codedroid.data.AppSettings
 import ai.codedroid.data.ModelInfo
+import ai.codedroid.data.Project
 import ai.codedroid.data.ProviderKind
+import ai.codedroid.data.Template
 import ai.codedroid.data.ReasoningEffort
 import ai.codedroid.data.Store
 import ai.codedroid.data.SwitchStrategy
+import ai.codedroid.net.ActionsRun
 import ai.codedroid.net.ChatApi
+import ai.codedroid.net.GitHubApi
+import ai.codedroid.net.GitHubRepo
 import ai.codedroid.net.ChatException
 import ai.codedroid.net.ChatMessage
 import ai.codedroid.net.ProviderApi
@@ -77,6 +82,9 @@ fun CodeDroidApp() {
     var models by remember { mutableStateOf<List<ModelInfo>>(emptyList()) }
     var modelsLoading by remember { mutableStateOf(true) }
     var modelsError by remember { mutableStateOf<String?>(null) }
+    var projects by remember { mutableStateOf(store.loadProjects()) }
+    var selectedProjectId by remember { mutableStateOf(store.loadSelectedProjectId()) }
+    var githubToken by remember { mutableStateOf(store.loadGitHubToken()) }
     val scope = rememberCoroutineScope()
 
     fun updateSettings(newSettings: AppSettings) {
@@ -132,8 +140,20 @@ fun CodeDroidApp() {
             Text("CodeDroid", style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(12.dp))
             when (tab) {
-                Tab.PROJECTS -> ProjectsScreen()
-                Tab.AGENT -> AgentScreen(accounts, models, settings) { tab = Tab.MODELS }
+                Tab.PROJECTS -> ProjectsScreen(
+                    projects = projects,
+                    selectedProjectId = selectedProjectId,
+                    githubToken = githubToken,
+                    onProjectsChange = { updated ->
+                        projects = updated
+                        store.saveProjects(updated)
+                    },
+                    onSelectProject = { id ->
+                        selectedProjectId = id
+                        store.saveSelectedProjectId(id)
+                    }
+                )
+                Tab.AGENT -> AgentScreen(accounts, models, settings, projects.firstOrNull { it.id == selectedProjectId }) { tab = Tab.MODELS }
                 Tab.MODELS -> ModelsScreen(
                     models = models,
                     loading = modelsLoading,
@@ -152,6 +172,11 @@ fun CodeDroidApp() {
                 Tab.SETTINGS -> SettingsScreen(
                     accounts = accounts,
                     settings = settings,
+                    githubToken = githubToken,
+                    onGitHubTokenChange = { token ->
+                        githubToken = token
+                        store.saveGitHubToken(token)
+                    },
                     onAccountsChange = { updated ->
                         accounts = updated
                         store.saveAccounts(updated)
@@ -182,23 +207,365 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ProjectsScreen() {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Neues Projekt", style = MaterialTheme.typography.titleMedium)
-                Text("Android-App aus Vorlage erstellen und optional mit einem neuen GitHub-Repo verknüpfen.")
-                Button(onClick = {}, enabled = false) { Text("Kommt in M3") }
-            }
+private fun ProjectsScreen(
+    projects: List<Project>,
+    selectedProjectId: String,
+    githubToken: String,
+    onProjectsChange: (List<Project>) -> Unit,
+    onSelectProject: (String) -> Unit
+) {
+    var showNew by remember { mutableStateOf(false) }
+    var showExisting by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var files by remember { mutableStateOf<List<String>>(emptyList()) }
+    var fileContent by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var runs by remember { mutableStateOf<List<ActionsRun>>(emptyList()) }
+    val scope = rememberCoroutineScope()
+    val selected = projects.firstOrNull { it.id == selectedProjectId }
+
+    fun loadProjectDetails(project: Project) {
+        if (githubToken.isBlank()) {
+            status = "GitHub-Token fehlt (Einstellungen → GitHub)."
+            return
         }
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Vorhandenes Repo", style = MaterialTheme.typography.titleMedium)
-                Text("GitHub-Repo auswählen oder per URL verknüpfen, Branch wählen und lokal spiegeln.")
-                Button(onClick = {}, enabled = false) { Text("Kommt in M3") }
+        busy = true
+        scope.launch {
+            try {
+                val (loadedFiles, loadedRuns) = withContext(Dispatchers.IO) {
+                    GitHubApi.listFiles(githubToken, project.owner, project.repo, project.branch) to
+                        GitHubApi.listActionsRuns(githubToken, project.owner, project.repo)
+                }
+                files = loadedFiles
+                runs = loadedRuns
+                status = null
+            } catch (e: Exception) {
+                status = "Fehler: ${e.message}"
+            } finally {
+                busy = false
             }
         }
     }
+
+    LaunchedEffect(selectedProjectId) {
+        fileContent = null
+        files = emptyList()
+        runs = emptyList()
+        selected?.let { loadProjectDetails(it) }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { showNew = true }) { Text("Neues Projekt") }
+            OutlinedButton(onClick = { showExisting = true }) { Text("Vorhandenes Repo") }
+        }
+        if (githubToken.isBlank()) {
+            Text(
+                "Tipp: In den Einstellungen unter „GitHub“ einen Token eintragen, " +
+                    "damit Repos erstellt, Dateien geladen und Builds angezeigt werden können.",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        if (projects.isEmpty()) {
+            Text("Noch keine Projekte.")
+        }
+        projects.forEach { project ->
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelectProject(project.id) }
+            ) {
+                Row(
+                    Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            (if (project.id == selectedProjectId) "✓ " else "") + project.name,
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            "${project.fullName} · ${project.branch}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    TextButton(onClick = {
+                        onProjectsChange(projects - project)
+                        if (project.id == selectedProjectId) onSelectProject("")
+                    }) { Text("Entfernen") }
+                }
+            }
+        }
+
+        if (selected != null) {
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Builds (GitHub Actions)", style = MaterialTheme.typography.titleMedium)
+                OutlinedButton(
+                    onClick = { loadProjectDetails(selected) },
+                    enabled = !busy
+                ) { Text(if (busy) "Lädt …" else "Aktualisieren") }
+            }
+            if (runs.isEmpty() && !busy) Text("Keine Actions-Läufe gefunden.", style = MaterialTheme.typography.bodySmall)
+            runs.forEach { run ->
+                Text(
+                    "• ${run.name} — ${run.status}" +
+                        (run.conclusion?.let { " / $it" } ?: "") +
+                        " (${run.headSha.take(7)})",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+
+            Text("Dateien (${files.size})", style = MaterialTheme.typography.titleMedium)
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                items(files) { path ->
+                    Text(
+                        path,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                scope.launch {
+                                    try {
+                                        val content = withContext(Dispatchers.IO) {
+                                            GitHubApi.readFile(
+                                                githubToken, selected.owner, selected.repo,
+                                                selected.branch, path
+                                            )
+                                        }
+                                        fileContent = path to content
+                                    } catch (e: Exception) {
+                                        status = "Fehler: ${e.message}"
+                                    }
+                                }
+                            }
+                            .padding(vertical = 4.dp)
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+
+    fileContent?.let { (path, content) ->
+        AlertDialog(
+            onDismissRequest = { fileContent = null },
+            title = { Text(path, style = MaterialTheme.typography.titleSmall) },
+            text = {
+                Text(
+                    content.take(20000),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { fileContent = null }) { Text("Schließen") }
+            }
+        )
+    }
+
+    if (showNew) {
+        NewProjectDialog(
+            onDismiss = { showNew = false },
+            onCreate = { name, packageName, repoName, private ->
+                showNew = false
+                if (githubToken.isBlank()) {
+                    status = "GitHub-Token fehlt (Einstellungen → GitHub)."
+                    return@NewProjectDialog
+                }
+                busy = true
+                status = "Repo wird erstellt und Vorlage gepusht …"
+                scope.launch {
+                    try {
+                        val project = withContext(Dispatchers.IO) {
+                            val repo = GitHubApi.createRepo(
+                                githubToken, repoName, private, "Android-App, erstellt mit CodeDroid"
+                            )
+                            GitHubApi.pushFiles(
+                                githubToken, repo.owner, repo.name, repo.defaultBranch,
+                                Template.files(name, packageName),
+                                "Initial Android scaffold (CodeDroid)"
+                            )
+                            Project(
+                                id = UUID.randomUUID().toString(),
+                                name = name,
+                                owner = repo.owner,
+                                repo = repo.name,
+                                branch = repo.defaultBranch,
+                                packageName = packageName
+                            )
+                        }
+                        onProjectsChange(projects + project)
+                        onSelectProject(project.id)
+                        status = "Projekt „$name“ erstellt — der erste Actions-Build läuft."
+                    } catch (e: Exception) {
+                        status = "Fehler: ${e.message}"
+                    } finally {
+                        busy = false
+                    }
+                }
+            }
+        )
+    }
+
+    if (showExisting) {
+        ExistingRepoDialog(
+            githubToken = githubToken,
+            onDismiss = { showExisting = false },
+            onAdd = { owner, repo, branch ->
+                showExisting = false
+                val project = Project(
+                    id = UUID.randomUUID().toString(),
+                    name = repo,
+                    owner = owner,
+                    repo = repo,
+                    branch = branch.ifBlank { "main" }
+                )
+                onProjectsChange(projects + project)
+                onSelectProject(project.id)
+            }
+        )
+    }
+}
+
+@Composable
+private fun NewProjectDialog(
+    onDismiss: () -> Unit,
+    onCreate: (String, String, String, Boolean) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var packageName by remember { mutableStateOf("com.example.app") }
+    var repoName by remember { mutableStateOf("") }
+    var private by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Neues Projekt") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = {
+                        name = it
+                        if (repoName.isBlank()) repoName = it.replace(" ", "-")
+                    },
+                    label = { Text("App-Name") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = packageName,
+                    onValueChange = { packageName = it },
+                    label = { Text("Paketname") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = repoName,
+                    onValueChange = { repoName = it },
+                    label = { Text("GitHub-Repo-Name") },
+                    singleLine = true
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Privates Repo")
+                    Switch(checked = private, onCheckedChange = { private = it })
+                }
+                Text(
+                    "Erstellt das Repo und pusht die Compose-Vorlage inkl. Actions-Workflow auf main.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onCreate(name.trim(), packageName.trim(), repoName.trim(), private) },
+                enabled = name.isNotBlank() && packageName.contains(".") && repoName.isNotBlank()
+            ) { Text("Erstellen") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } }
+    )
+}
+
+@Composable
+private fun ExistingRepoDialog(
+    githubToken: String,
+    onDismiss: () -> Unit,
+    onAdd: (String, String, String) -> Unit
+) {
+    var ownerRepo by remember { mutableStateOf("") }
+    var branch by remember { mutableStateOf("main") }
+    var myRepos by remember { mutableStateOf<List<GitHubRepo>>(emptyList()) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        if (githubToken.isNotBlank()) {
+            try {
+                myRepos = withContext(Dispatchers.IO) { GitHubApi.listMyRepos(githubToken) }
+            } catch (e: Exception) {
+                loadError = e.message
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Vorhandenes Repo") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = ownerRepo,
+                    onValueChange = { ownerRepo = it },
+                    label = { Text("owner/repo") },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = branch,
+                    onValueChange = { branch = it },
+                    label = { Text("Branch") },
+                    singleLine = true
+                )
+                loadError?.let { Text("Repos konnten nicht geladen werden: $it", style = MaterialTheme.typography.bodySmall) }
+                if (myRepos.isNotEmpty()) {
+                    Text("Deine Repos:", style = MaterialTheme.typography.titleSmall)
+                    LazyColumn(modifier = Modifier.height(220.dp)) {
+                        items(myRepos) { repo ->
+                            Text(
+                                repo.fullName + if (repo.private) " (privat)" else "",
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        ownerRepo = repo.fullName
+                                        branch = repo.defaultBranch
+                                    }
+                                    .padding(vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val parts = ownerRepo.trim().trim('/').split("/")
+                    if (parts.size == 2) onAdd(parts[0], parts[1], branch.trim())
+                },
+                enabled = ownerRepo.count { it == '/' } == 1
+            ) { Text("Hinzufügen") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } }
+    )
 }
 
 @Composable
@@ -206,6 +573,7 @@ private fun AgentScreen(
     accounts: List<Account>,
     models: List<ModelInfo>,
     settings: AppSettings,
+    project: Project?,
     onPickModel: () -> Unit
 ) {
     var mode by remember { mutableStateOf(AgentMode.ASK) }
@@ -217,7 +585,11 @@ private fun AgentScreen(
     val scope = rememberCoroutineScope()
     var sendJob by remember { mutableStateOf<Job?>(null) }
 
-    fun systemPrompt(): String = when (mode) {
+    fun systemPrompt(): String {
+        val projectContext = project?.let {
+            " Aktuelles Projekt: ${it.name} (GitHub: ${it.fullName}, Branch ${it.branch})."
+        } ?: ""
+        return when (mode) {
         AgentMode.ASK -> "Du bist CodeDroid, ein KI-Coding-Agent für Android-Apps. " +
             "Ask-Modus: Beantworte Fragen und erkläre Code. Ändere nichts. Antworte auf Deutsch."
         AgentMode.PLAN -> "Du bist CodeDroid, ein KI-Coding-Agent für Android-Apps. " +
@@ -225,7 +597,8 @@ private fun AgentScreen(
             "Risiken und offenen Rückfragen. Schreibe noch keinen Code. Antworte auf Deutsch."
         AgentMode.BUILD -> "Du bist CodeDroid, ein KI-Coding-Agent für Android-Apps. " +
             "Build-Modus: Beschreibe die Umsetzung Schritt für Schritt mit Code. " +
-            "Dateiänderungen und GitHub-Push folgen in M3/M4. Antworte auf Deutsch."
+            "Dateiänderungen und GitHub-Push folgen in M4. Antworte auf Deutsch."
+        } + projectContext
     }
 
     fun send() {
@@ -491,6 +864,8 @@ private fun ModelsScreen(
 private fun SettingsScreen(
     accounts: List<Account>,
     settings: AppSettings,
+    githubToken: String,
+    onGitHubTokenChange: (String) -> Unit,
     onAccountsChange: (List<Account>) -> Unit,
     onSettingsChange: (AppSettings) -> Unit
 ) {
@@ -612,7 +987,41 @@ private fun SettingsScreen(
         }
 
         SettingsGroup("GitHub") {
-            Text("Token, Repo-Verknüpfung und Actions-Verhalten kommen in M3.")
+            var tokenText by remember(githubToken) { mutableStateOf(githubToken) }
+            var githubStatus by remember { mutableStateOf<String?>(null) }
+            OutlinedTextField(
+                value = tokenText,
+                onValueChange = { tokenText = it },
+                label = { Text("GitHub-Token (PAT)") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                "Fine-grained Token mit Contents + Actions (Read/Write) und Administration " +
+                    "für neue Repos. Wird verschlüsselt auf dem Gerät gespeichert.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    onGitHubTokenChange(tokenText.trim())
+                    githubStatus = "Token gespeichert."
+                }) { Text("Speichern") }
+                OutlinedButton(onClick = {
+                    githubStatus = "Teste …"
+                    scope.launch {
+                        githubStatus = try {
+                            val login = withContext(Dispatchers.IO) {
+                                GitHubApi.currentUser(tokenText.trim())
+                            }
+                            "OK — angemeldet als $login"
+                        } catch (e: Exception) {
+                            "Fehler: ${e.message}"
+                        }
+                    }
+                }) { Text("Verbindung testen") }
+            }
+            githubStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
         SettingsGroup("Darstellung") {
             Text("Theme und Code-Schriftgröße kommen in M6.")

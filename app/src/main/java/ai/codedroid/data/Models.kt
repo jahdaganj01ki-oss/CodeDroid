@@ -61,3 +61,14 @@ data class AppSettings(
     val diffApproval: Boolean = true,
     val fixLoopRounds: Int = 3
 )
+
+data class Project(
+    val id: String,
+    val name: String,
+    val owner: String,
+    val repo: String,
+    val branch: String,
+    val packageName: String = ""
+) {
+    val fullName: String get() = "$owner/$repo"
+}

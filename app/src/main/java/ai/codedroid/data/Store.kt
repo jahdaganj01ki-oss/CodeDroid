@@ -93,6 +93,50 @@ class Store(context: Context) {
         prefs.edit().putString("accounts", array.toString()).apply()
     }
 
+    fun loadProjects(): List<Project> {
+        val raw = prefs.getString("projects", "[]") ?: "[]"
+        val array = JSONArray(raw)
+        return List(array.length()) { i ->
+            val o = array.getJSONObject(i)
+            Project(
+                id = o.optString("id"),
+                name = o.optString("name"),
+                owner = o.optString("owner"),
+                repo = o.optString("repo"),
+                branch = o.optString("branch", "main"),
+                packageName = o.optString("packageName")
+            )
+        }
+    }
+
+    fun saveProjects(projects: List<Project>) {
+        val array = JSONArray()
+        projects.forEach { project ->
+            array.put(
+                JSONObject()
+                    .put("id", project.id)
+                    .put("name", project.name)
+                    .put("owner", project.owner)
+                    .put("repo", project.repo)
+                    .put("branch", project.branch)
+                    .put("packageName", project.packageName)
+            )
+        }
+        prefs.edit().putString("projects", array.toString()).apply()
+    }
+
+    fun loadSelectedProjectId(): String = prefs.getString("selectedProjectId", "") ?: ""
+
+    fun saveSelectedProjectId(id: String) {
+        prefs.edit().putString("selectedProjectId", id).apply()
+    }
+
+    fun loadGitHubToken(): String = Crypto.decrypt(prefs.getString("githubToken", "") ?: "")
+
+    fun saveGitHubToken(token: String) {
+        prefs.edit().putString("githubToken", Crypto.encrypt(token)).apply()
+    }
+
     fun loadSettings(): AppSettings = AppSettings(
         reasoningEffort = runCatching {
             ReasoningEffort.valueOf(prefs.getString("reasoningEffort", "MEDIUM") ?: "MEDIUM")
