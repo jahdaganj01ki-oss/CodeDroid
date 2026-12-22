@@ -105,9 +105,14 @@ object ChatApi {
             connection.readTimeout = 300_000
             connection.setRequestProperty("Accept", "application/json")
             connection.setRequestProperty("User-Agent", "CodeDroid/0.1 (Android)")
-            if (account.apiKey.isNotBlank()) {
+            val password = account.apiKey.ifBlank {
+                if (baseUrl.contains("127.0.0.1") || baseUrl.contains("localhost")) {
+                    ai.codedroid.agent.OpenCodeRuntime.PASSWORD
+                } else ""
+            }
+            if (password.isNotBlank()) {
                 val credentials = Base64.getEncoder()
-                    .encodeToString("opencode:${account.apiKey}".toByteArray(Charsets.UTF_8))
+                    .encodeToString("opencode:$password".toByteArray(Charsets.UTF_8))
                 connection.setRequestProperty("Authorization", "Basic $credentials")
             }
             if (body != null) {

@@ -5,7 +5,7 @@ enum class ProviderKind(val label: String, val defaultBaseUrl: String) {
     KILO("Kilo Gateway", "https://ai-gateway.kilo.ai/api/v1"),
     NVIDIA("NVIDIA NIM", "https://integrate.api.nvidia.com/v1"),
     OPENCODE_ZEN("OpenCode Zen", "https://opencode.ai/zen/v1"),
-    OPENCODE_SERVER("OpenCode Server", "http://127.0.0.1:4096"),
+    OPENCODE_SERVER("OpenCode Server", "http://127.0.0.1:4097"),
     CLOUDFLARE("Cloudflare Workers AI", ""),
     GENERIC("OpenAI-kompatibel", "")
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Base64
 
 /**
  * Runs the embedded OpenCode runtime (libopencode.so, an aarch64 Bionic
@@ -13,7 +14,10 @@ import java.net.URL
  */
 object OpenCodeRuntime {
 
-    const val BASE_URL = "http://127.0.0.1:4096"
+    const val BASE_URL = "http://127.0.0.1:4097"
+
+    /** Local-only server password, set via OPENCODE_SERVER_PASSWORD. */
+    const val PASSWORD = "codedroid-local"
 
     @Volatile
     private var process: Process? = null
@@ -30,6 +34,9 @@ object OpenCodeRuntime {
         val connection = URL("$BASE_URL/api/health").openConnection() as HttpURLConnection
         connection.connectTimeout = 1500
         connection.readTimeout = 1500
+        val credentials = Base64.getEncoder()
+            .encodeToString("opencode:$PASSWORD".toByteArray(Charsets.UTF_8))
+        connection.setRequestProperty("Authorization", "Basic $credentials")
         val code = connection.responseCode
         connection.disconnect()
         code in 200..299
@@ -44,6 +51,14 @@ object OpenCodeRuntime {
     @Synchronized
     fun ensureStarted(context: Context): String {
         if (isHealthy()) return "OpenCode läuft bereits auf dem Handy."
+        if (isRunning()) {
+            val deadline = System.currentTimeMillis() + 30_000
+            while (System.currentTimeMillis() < deadline) {
+                if (isHealthy()) return "OpenCode läuft auf dem Handy (Port 4097)."
+                if (!isRunning()) break
+                Thread.sleep(500)
+            }
+        }
         val binary = File(context.applicationInfo.nativeLibraryDir, "libopencode.so")
         if (!binary.exists()) {
             return "Eingebettete OpenCode-Runtime fehlt in dieser APK " +
@@ -57,7 +72,7 @@ object OpenCodeRuntime {
         return try {
             val builder = ProcessBuilder(
                 binary.absolutePath,
-                "serve", "--hostname", "127.0.0.1", "--port", "4096"
+                "serve", "--hostname", "127.0.0.1", "--port", "4097"
             )
             builder.directory(work)
             builder.redirectErrorStream(true)
@@ -71,11 +86,13 @@ object OpenCodeRuntime {
                 put("PATH", "/system/bin:/system/xbin")
                 put("TERM", "dumb")
                 put("OPENCODE_DISABLE_AUTOUPDATE", "1")
+                put("OPENCODE_SERVER_PASSWORD", PASSWORD)
+                put("OPENCODE_SERVER_USERNAME", "opencode")
             }
             process = builder.start()
             val deadline = System.currentTimeMillis() + 45_000
             while (System.currentTimeMillis() < deadline) {
-                if (isHealthy()) return "OpenCode läuft auf dem Handy (Port 4096)."
+                if (isHealthy()) return "OpenCode läuft auf dem Handy (Port 4097)."
                 if (process?.isAlive != true) break
                 Thread.sleep(500)
             }

@@ -28,7 +28,7 @@ object ProviderPresets {
             "Free Endpoints für Prototyping (Developer Program)"),
         ProviderPreset("OpenCode Zen", ProviderKind.OPENCODE_ZEN, "https://opencode.ai/zen/v1",
             "Kuratierte Coding-Modelle, Endpunkt-Routing pro Modell"),
-        ProviderPreset("OpenCode Free-Modelle (in der App)", ProviderKind.OPENCODE_SERVER, "http://127.0.0.1:4096",
+        ProviderPreset("OpenCode Free-Modelle (in der App)", ProviderKind.OPENCODE_SERVER, "http://127.0.0.1:4097",
             "OpenCode läuft eingebettet in CodeDroid auf dem Handy — nur so laufen die " +
                 "Zen-Free-Modelle, weil sie an OpenCode selbst gebunden sind. " +
                 "Kein PC, kein Termux, kein Key nötig", keyOptional = true, editableBaseUrl = true),
