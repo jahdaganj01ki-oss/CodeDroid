@@ -18,6 +18,15 @@ data class ChatMessage(
 )
 
 class ChatException(val httpCode: Int, message: String) : Exception(message) {
+    /** Provider restricts its free models to its own client (e.g. OpenCode Zen). */
+    val isFreeTierGate: Boolean
+        get() = message?.let {
+            it.contains("Free usage limit", ignoreCase = true) ||
+                it.contains("FreeTier", ignoreCase = true) ||
+                it.contains("Free models work in OpenCode", ignoreCase = true) ||
+                it.contains("only be used from within OpenCode", ignoreCase = true)
+        } ?: false
+
     val isRetryableWithNextAccount: Boolean
         get() = httpCode == 401 || httpCode == 402 || httpCode == 403 ||
             httpCode == 429 || httpCode >= 500
@@ -101,10 +110,13 @@ object ChatApi {
                     ?: json.optString("message")
             }.getOrNull()?.ifBlank { null } ?: errorBody.take(300)
             val hint = if (detail.contains("FreeTier", ignoreCase = true) ||
+                detail.contains("Free usage limit", ignoreCase = true) ||
+                detail.contains("Free models work in OpenCode", ignoreCase = true) ||
                 detail.contains("only be used from within OpenCode", ignoreCase = true)
             ) {
-                " — OpenCode Zen gibt Free-Modelle nur in OpenCode selbst frei; " +
-                    "mit bezahltem Zen-Key oder anderem Account/Modell geht es weiter."
+                " — OpenCode Zen gibt seine Free-Modelle nur in OpenCode selbst frei. " +
+                    "In CodeDroid funktionieren bezahlte Zen-Modelle mit eigenem Key, " +
+                    "OpenCode Go oder Free-Modelle anderer Provider."
             } else ""
             throw ChatException(code, "HTTP $code: $detail$hint")
         }

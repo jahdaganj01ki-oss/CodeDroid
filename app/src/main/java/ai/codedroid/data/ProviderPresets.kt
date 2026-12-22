@@ -28,6 +28,8 @@ object ProviderPresets {
             "Free Endpoints für Prototyping (Developer Program)"),
         ProviderPreset("OpenCode Zen", ProviderKind.OPENCODE_ZEN, "https://opencode.ai/zen/v1",
             "Kuratierte Coding-Modelle, Endpunkt-Routing pro Modell"),
+        ProviderPreset("OpenCode Go", ProviderKind.OPENCODE_ZEN, "https://opencode.ai/zen/go/v1",
+            "Abo-Modelle über den Go-Endpunkt, gleiches Endpunkt-Routing wie Zen"),
         ProviderPreset("Cloudflare Workers AI", ProviderKind.CLOUDFLARE, "",
             "10.000 Neurons/Tag gratis, Account-ID nötig"),
         ProviderPreset("OpenAI-kompatibel (eigene URL)", ProviderKind.GENERIC, "",

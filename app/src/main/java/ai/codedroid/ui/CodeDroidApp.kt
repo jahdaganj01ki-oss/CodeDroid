@@ -671,6 +671,7 @@ private fun AgentScreen(
         val modelSupportsReasoning = models.firstOrNull { it.id == settings.selectedModelId }
             ?.supportsReasoning ?: (settings.selectedProviderLabel == ProviderKind.OPENROUTER.label)
         var lastError: String? = null
+        var freeTierGate = false
         for ((index, account) in ordered.withIndex()) {
             try {
                 if (index > 0) {
@@ -694,11 +695,45 @@ private fun AgentScreen(
                 return builder.toString()
             } catch (e: ChatException) {
                 lastError = e.message
+                if (e.isFreeTierGate) freeTierGate = true
                 if (!e.isRetryableWithNextAccount) break
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 lastError = e.message ?: e.javaClass.simpleName
                 if (settings.switchStrategy == SwitchStrategy.MANUAL) break
+            }
+        }
+        // Free models restricted to the provider's own client (e.g. OpenCode Zen):
+        // fall back to a free model of another configured provider instead of aborting.
+        if (freeTierGate) {
+            val family = settings.selectedModelId.substringBefore("-").lowercase()
+            val fallbackModel = models
+                .filter { it.isFree && it.providerLabel != settings.selectedProviderLabel }
+                .filter { model -> accounts.any { it.providerLabel == model.providerLabel } }
+                .sortedByDescending { it.id.lowercase().contains(family) }
+                .firstOrNull()
+            val fallbackAccount = fallbackModel?.let { model ->
+                accounts.firstOrNull { it.providerLabel == model.providerLabel }
+            }
+            if (fallbackModel != null && fallbackAccount != null) {
+                status = "Free-Modell bei ${settings.selectedProviderLabel} nur im eigenen Client — " +
+                    "weiche aus auf ${fallbackModel.providerLabel} · ${fallbackModel.id} …"
+                setLastContent("")
+                val builder = StringBuilder()
+                withContext(Dispatchers.IO) {
+                    ChatApi.streamChat(
+                        account = fallbackAccount,
+                        modelId = fallbackModel.id,
+                        messages = promptMessages,
+                        settings = settings,
+                        modelSupportsReasoning = fallbackModel.supportsReasoning
+                    ) { contentDelta, reasoningDelta ->
+                        builder.append(contentDelta)
+                        appendToLast(contentDelta, reasoningDelta)
+                    }
+                }
+                status = "Antwort über Fallback ${fallbackModel.providerLabel} · ${fallbackModel.id}."
+                return builder.toString()
             }
         }
         throw IllegalStateException(lastError ?: "Unbekannter Fehler")
