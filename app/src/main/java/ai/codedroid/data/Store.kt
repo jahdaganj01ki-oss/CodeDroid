@@ -1,0 +1,123 @@
+package ai.codedroid.data
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.KeyStore
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/** API keys are encrypted with an Android Keystore AES/GCM key before storage. */
+private object Crypto {
+    private const val ALIAS = "codedroid_account_keys"
+
+    private fun key(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build()
+        )
+        return generator.generateKey()
+    }
+
+    fun encrypt(plain: String): String {
+        if (plain.isEmpty()) return ""
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+        val data = Base64.encodeToString(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+        return "$iv:$data"
+    }
+
+    fun decrypt(stored: String): String {
+        if (stored.isEmpty() || !stored.contains(":")) return ""
+        return try {
+            val (ivPart, dataPart) = stored.split(":", limit = 2)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                Cipher.DECRYPT_MODE,
+                key(),
+                GCMParameterSpec(128, Base64.decode(ivPart, Base64.NO_WRAP))
+            )
+            String(cipher.doFinal(Base64.decode(dataPart, Base64.NO_WRAP)), Charsets.UTF_8)
+        } catch (e: Exception) {
+            ""
+        }
+    }
+}
+
+class Store(context: Context) {
+    private val prefs = context.getSharedPreferences("codedroid", Context.MODE_PRIVATE)
+
+    fun loadAccounts(): List<Account> {
+        val raw = prefs.getString("accounts", "[]") ?: "[]"
+        val array = JSONArray(raw)
+        return List(array.length()) { i ->
+            val o = array.getJSONObject(i)
+            Account(
+                id = o.optString("id", UUID.randomUUID().toString()),
+                provider = runCatching { ProviderKind.valueOf(o.optString("provider")) }
+                    .getOrDefault(ProviderKind.OPENROUTER),
+                name = o.optString("name"),
+                baseUrl = o.optString("baseUrl"),
+                apiKey = Crypto.decrypt(o.optString("apiKey"))
+            )
+        }
+    }
+
+    fun saveAccounts(accounts: List<Account>) {
+        val array = JSONArray()
+        accounts.forEach { account ->
+            array.put(
+                JSONObject()
+                    .put("id", account.id)
+                    .put("provider", account.provider.name)
+                    .put("name", account.name)
+                    .put("baseUrl", account.baseUrl)
+                    .put("apiKey", Crypto.encrypt(account.apiKey))
+            )
+        }
+        prefs.edit().putString("accounts", array.toString()).apply()
+    }
+
+    fun loadSettings(): AppSettings = AppSettings(
+        reasoningEffort = runCatching {
+            ReasoningEffort.valueOf(prefs.getString("reasoningEffort", "MEDIUM") ?: "MEDIUM")
+        }.getOrDefault(ReasoningEffort.MEDIUM),
+        reasoningExclude = prefs.getBoolean("reasoningExclude", false),
+        reasoningMaxTokens = prefs.getInt("reasoningMaxTokens", 0).takeIf { it > 0 },
+        switchStrategy = runCatching {
+            SwitchStrategy.valueOf(prefs.getString("switchStrategy", "AUTO_ON_ERROR") ?: "AUTO_ON_ERROR")
+        }.getOrDefault(SwitchStrategy.AUTO_ON_ERROR),
+        selectedModelId = prefs.getString("selectedModelId", "") ?: "",
+        selectedProviderLabel = prefs.getString("selectedProviderLabel", "") ?: "",
+        diffApproval = prefs.getBoolean("diffApproval", true),
+        fixLoopRounds = prefs.getInt("fixLoopRounds", 3)
+    )
+
+    fun saveSettings(settings: AppSettings) {
+        prefs.edit()
+            .putString("reasoningEffort", settings.reasoningEffort.name)
+            .putBoolean("reasoningExclude", settings.reasoningExclude)
+            .putInt("reasoningMaxTokens", settings.reasoningMaxTokens ?: 0)
+            .putString("switchStrategy", settings.switchStrategy.name)
+            .putString("selectedModelId", settings.selectedModelId)
+            .putString("selectedProviderLabel", settings.selectedProviderLabel)
+            .putBoolean("diffApproval", settings.diffApproval)
+            .putInt("fixLoopRounds", settings.fixLoopRounds)
+            .apply()
+    }
+}

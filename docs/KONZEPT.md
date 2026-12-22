@@ -148,12 +148,24 @@ Eigene Einstellungsseite, gruppiert:
    Cloudflare Workers AI, Account-Wechselstrategien komplett.
 6. **M6 Feinschliff** — Favoriten, Statistiken, Fehlerberichte, Release-Build.
 
+## Reasoning-Einstellungen
+
+- Reasoning-Stufe einstellbar: Aus, Niedrig, Mittel, Hoch, Extra hoch —
+  global und optional je Modus (Ask/Plan/Build) überschreibbar.
+- Optional: Reasoning-Ausgabe ausblenden (`exclude`), Reasoning-Token-Budget
+  (`max_tokens`) begrenzen, wo der Provider es unterstützt.
+- Die Einstellung wird nur an Modelle gesendet, die Reasoning unterstützen;
+  die Modellauswahl hat einen Reasoning-Filter.
+
+## Entscheidungen (2026-12-22)
+
+1. Erster Provider in M1: **OpenRouter** (plus generisch OpenAI-kompatibel).
+2. Standard-Wechselstrategie: **automatisch bei Fehlern**.
+3. Build-Modus pusht **direkt auf `main`**.
+
 ## Offene Entscheidungen
 
-1. Reihenfolge der Provider in M1/M5 — welcher zuerst?
-2. OAuth: Bei welchen Providern ist OAuth-Login gewünscht/möglich, wo reicht
+1. OAuth: Bei welchen Providern ist OAuth-Login gewünscht/möglich, wo reicht
    API-Key?
-3. Standard-Wechselstrategie: automatisch bei Fehlern als Default?
-4. Build-Modus: Direkt auf `main` pushen oder Branch + Pull Request?
-5. Vorlagen: nur Compose oder auch XML-Views?
-6. Soll der Agent auch Nicht-Android-Projekte können oder strikt Android?
+2. Vorlagen: nur Compose oder auch XML-Views?
+3. Soll der Agent auch Nicht-Android-Projekte können oder strikt Android?
