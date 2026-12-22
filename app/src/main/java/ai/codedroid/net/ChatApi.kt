@@ -10,6 +10,7 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Base64
 
 data class ChatMessage(
     val role: String,
@@ -50,6 +51,10 @@ object ChatApi {
         modelSupportsReasoning: Boolean,
         onDelta: (String, String) -> Unit
     ) {
+        if (account.provider == ProviderKind.OPENCODE_SERVER) {
+            streamOpenCodeServer(account, modelId, messages, settings, onDelta)
+            return
+        }
         if (account.provider == ProviderKind.OPENCODE_ZEN) {
             val lower = modelId.lowercase()
             when {
@@ -66,6 +71,100 @@ object ChatApi {
             return
         }
         streamChatCompletions(account, modelId, messages, settings, modelSupportsReasoning, onDelta)
+    }
+
+    /**
+     * Chat via a self-hosted OpenCode 2 server. The Zen free models only run
+     * inside OpenCode itself, so CodeDroid talks to the user's own
+     * `opencode serve` instance: create a session with the model, generate
+     * text (stateless, no tools), delete the session.
+     */
+    private fun streamOpenCodeServer(
+        account: Account,
+        modelId: String,
+        messages: List<ChatMessage>,
+        settings: AppSettings,
+        onDelta: (String, String) -> Unit
+    ) {
+        val baseUrl = account.baseUrl.ifBlank { account.provider.defaultBaseUrl }.trimEnd('/')
+        val providerID = modelId.substringBefore("/", "opencode")
+        val modelName = modelId.substringAfter("/", modelId)
+        val variant = when (settings.reasoningEffort) {
+            ReasoningEffort.LOW -> "low"
+            ReasoningEffort.HIGH -> "high"
+            ReasoningEffort.XHIGH -> "max"
+            else -> null
+        }
+        val model = JSONObject().put("providerID", providerID).put("id", modelName)
+        if (variant != null) model.put("variant", variant)
+
+        fun request(method: String, path: String, body: JSONObject?): Pair<Int, String> {
+            val connection = URL(baseUrl + path).openConnection() as HttpURLConnection
+            connection.requestMethod = method
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 300_000
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("User-Agent", "CodeDroid/0.1 (Android)")
+            if (account.apiKey.isNotBlank()) {
+                val credentials = Base64.getEncoder()
+                    .encodeToString("opencode:${account.apiKey}".toByteArray(Charsets.UTF_8))
+                connection.setRequestProperty("Authorization", "Basic $credentials")
+            }
+            if (body != null) {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            connection.disconnect()
+            return code to text
+        }
+
+        fun fail(code: Int, body: String): Nothing {
+            val detail = runCatching {
+                val json = JSONObject(body)
+                json.optJSONObject("error")?.optString("message")
+                    ?: json.optString("message")
+            }.getOrNull()?.ifBlank { null } ?: body.take(300)
+            throw ChatException(
+                code,
+                "HTTP $code vom OpenCode-Server: $detail — läuft 'opencode serve' " +
+                    "auf dem PC und stimmt die IP in den Einstellungen?"
+            )
+        }
+
+        val (createCode, createBody) = request(
+            "POST", "/api/session", JSONObject().put("model", model)
+        )
+        if (createCode !in 200..299) fail(createCode, createBody)
+        val sessionId = JSONObject(createBody).optJSONObject("data")?.optString("id").orEmpty()
+        if (sessionId.isBlank()) {
+            throw ChatException(500, "OpenCode-Server hat keine Session-ID geliefert")
+        }
+        try {
+            val prompt = messages.joinToString("\n\n") { message ->
+                when (message.role) {
+                    "system" -> message.content
+                    "user" -> "User:\n${message.content}"
+                    "assistant" -> "Assistant:\n${message.content}"
+                    else -> message.content
+                }
+            }
+            val (code, body) = request(
+                "POST", "/api/session/$sessionId/generate",
+                JSONObject().put("prompt", prompt)
+            )
+            if (code !in 200..299) fail(code, body)
+            val text = JSONObject(body).optJSONObject("data")?.optString("text").orEmpty()
+            if (text.isBlank()) {
+                throw ChatException(500, "Leere Antwort vom OpenCode-Server")
+            }
+            onDelta(text, "")
+        } finally {
+            runCatching { request("DELETE", "/api/session/$sessionId", null) }
+        }
     }
 
     private fun openConnection(
@@ -115,7 +214,8 @@ object ChatApi {
                 detail.contains("only be used from within OpenCode", ignoreCase = true)
             ) {
                 " — OpenCode Zen gibt seine Free-Modelle nur in OpenCode selbst frei. " +
-                    "In CodeDroid funktionieren bezahlte Zen-Modelle mit eigenem Key, " +
+                    "Für die Free-Modelle den Provider \"OpenCode Server (Free-Modelle)\" mit " +
+                    "eigenem opencode serve nutzen, sonst bezahlte Zen-Modelle, " +
                     "OpenCode Go oder Free-Modelle anderer Provider."
             } else ""
             throw ChatException(code, "HTTP $code: $detail$hint")
