@@ -51,6 +51,7 @@ import ai.codedroid.agent.OpenCodeRuntime
 import ai.codedroid.agent.ParsedChanges
 import ai.codedroid.data.Account
 import ai.codedroid.data.AgentMode
+import ai.codedroid.data.AutoModelProfile
 import ai.codedroid.data.AppSettings
 import ai.codedroid.data.ModelInfo
 import ai.codedroid.data.Project
@@ -178,7 +179,7 @@ fun CodeDroidApp() {
                         store.saveSelectedProjectId(id)
                     }
                 )
-                Tab.AGENT -> AgentScreen(accounts, models, settings, projects.firstOrNull { it.id == selectedProjectId }, githubToken) { tab = Tab.MODELS }
+                Tab.AGENT -> AgentScreen(accounts, models, settings, projects.firstOrNull { it.id == selectedProjectId }, githubToken, { updateSettings(it) }) { tab = Tab.MODELS }
                 Tab.MODELS -> ModelsScreen(
                     models = models,
                     loading = modelsLoading,
@@ -605,6 +606,7 @@ private fun AgentScreen(
     settings: AppSettings,
     project: Project?,
     githubToken: String,
+    onSettingsChange: (AppSettings) -> Unit,
     onPickModel: () -> Unit
 ) {
     var mode by remember { mutableStateOf(AgentMode.ASK) }
@@ -716,6 +718,149 @@ private fun AgentScreen(
 
     /** Streams a model answer into the last assistant message, switching accounts per strategy. */
     suspend fun callModel(promptMessages: List<ChatMessage>): String {
+        // Auto free model: score all free models of configured providers for
+        // this task and try them in rank order (strictly free). Learned
+        // health (failures/successes) influences the ranking.
+        if (settings.autoFreeModel) {
+            val lastUser = promptMessages.lastOrNull { it.role == "user" }
+            val needsVision = lastUser?.attachments?.any {
+                it.isImage && it.base64.isNotBlank()
+            } == true
+            val needsFile = lastUser?.attachments?.any {
+                !it.isImage && it.text.isBlank() && it.base64.isNotBlank()
+            } == true
+            val promptChars = promptMessages.sumOf { it.content.length }
+            val store = Store(context)
+            val health = store.loadModelHealth()
+            val now = System.currentTimeMillis()
+            fun healthScore(model: ModelInfo): Int {
+                val raw = health["${model.providerLabel}|${model.id}"] ?: return 0
+                val parts = raw.split(",")
+                val fails = parts.getOrNull(0)?.toIntOrNull() ?: 0
+                val lastFail = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+                val successes = parts.getOrNull(2)?.toIntOrNull() ?: 0
+                var score = minOf(successes, 5) * 2
+                if (now - lastFail < 30 * 60_000L) score -= 40 + fails * 5
+                else if (now - lastFail < 6 * 60 * 60_000L) score -= fails * 4
+                return score
+            }
+            fun score(model: ModelInfo): Int {
+                val id = model.id.lowercase()
+                var s = 0
+                // Coding strength by family
+                s += when {
+                    "deepseek" in id -> 30
+                    "qwen" in id && "coder" in id -> 30
+                    "glm" in id -> 26
+                    "kimi" in id -> 26
+                    "qwen" in id -> 24
+                    "llama" in id -> 18
+                    "gemma" in id -> 16
+                    "mistral" in id || "mixtral" in id -> 16
+                    "gpt-oss" in id -> 20
+                    "big-pickle" in id -> 22
+                    else -> 10
+                }
+                if (model.contextLength >= 200_000) s += 12
+                else if (model.contextLength >= 128_000) s += 9
+                else if (model.contextLength >= 32_000) s += 4
+                if (promptChars > 60_000 && model.contextLength in 1..64_000) s -= 25
+                if (model.supportsReasoning) s += 6
+                if (model.supportsTools) s += 4
+                if (model.isVision) s += 3
+                val small = listOf("mini", "small", "flash", "lite", "nano", "8b", "7b", "3b", "1b")
+                    .any { it in id }
+                val large = listOf("70b", "72b", "120b", "235b", "405b", "max", "ultra", "pro")
+                    .any { it in id }
+                when (settings.autoModelProfile) {
+                    AutoModelProfile.QUALITY -> {
+                        if (large) s += 12
+                        if (small) s -= 8
+                        if (mode == AgentMode.BUILD || mode == AgentMode.PLAN) s += if (large) 6 else 0
+                    }
+                    AutoModelProfile.BALANCED -> {
+                        if (large) s += 5
+                        if (small && mode == AgentMode.ASK) s += 5
+                    }
+                    AutoModelProfile.SPEED -> {
+                        if (small) s += 14
+                        if (large) s -= 10
+                        if (mode == AgentMode.BUILD && small) s -= 12
+                    }
+                }
+                s += healthScore(model)
+                return s
+            }
+            val candidates = models
+                .filter { it.isFree }
+                .filter { model -> accounts.any { it.providerLabel == model.providerLabel } }
+                .filter { !needsVision || it.isVision }
+                .filter { model ->
+                    // Binary files/images cannot go through embedded OpenCode.
+                    !(needsVision || needsFile) || accounts.any {
+                        it.providerLabel == model.providerLabel &&
+                            it.provider != ProviderKind.OPENCODE_SERVER
+                    }
+                }
+                .sortedByDescending { score(it) }
+                .take(6)
+            if (candidates.isEmpty()) {
+                throw IllegalStateException(
+                    "Auto-Free-Modell: kein geeignetes Free-Modell gefunden " +
+                        "(strikt Free). Bitte Provider-Accounts prüfen und Modelle neu laden."
+                )
+            }
+            var autoError: String? = null
+            for ((index, candidate) in candidates.withIndex()) {
+                val candidateAccounts = accounts.filter {
+                    it.providerLabel == candidate.providerLabel &&
+                        (!(needsVision || needsFile) ||
+                            it.provider != ProviderKind.OPENCODE_SERVER)
+                }
+                for (account in candidateAccounts) {
+                    try {
+                        status = "Auto (${settings.autoModelProfile.label}): " +
+                            "${candidate.providerLabel} · ${candidate.id}" +
+                            if (index > 0) " (Fallback ${index + 1})" else ""
+                        if (index > 0 || account != candidateAccounts.first()) setLastContent("")
+                        val builder = StringBuilder()
+                        withContext(Dispatchers.IO) {
+                            ChatApi.streamChat(
+                                account = account,
+                                modelId = candidate.id,
+                                messages = promptMessages,
+                                settings = settings,
+                                modelSupportsReasoning = candidate.supportsReasoning
+                            ) { contentDelta, reasoningDelta ->
+                                builder.append(contentDelta)
+                                appendToLast(contentDelta, reasoningDelta)
+                            }
+                        }
+                        val key = "${candidate.providerLabel}|${candidate.id}"
+                        val parts = (health[key] ?: "0,0,0").split(",")
+                        health[key] = "${parts.getOrNull(0)?.toIntOrNull() ?: 0}," +
+                            "${parts.getOrNull(1)?.toLongOrNull() ?: 0L}," +
+                            "${(parts.getOrNull(2)?.toIntOrNull() ?: 0) + 1}"
+                        store.saveModelHealth(health)
+                        status = "Auto-Antwort über ${candidate.providerLabel} · ${candidate.id}."
+                        return builder.toString()
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        autoError = e.message
+                        val key = "${candidate.providerLabel}|${candidate.id}"
+                        val parts = (health[key] ?: "0,0,0").split(",")
+                        health[key] = "${(parts.getOrNull(0)?.toIntOrNull() ?: 0) + 1}," +
+                            "$now,${parts.getOrNull(2)?.toIntOrNull() ?: 0}"
+                        store.saveModelHealth(health)
+                        setLastContent("")
+                    }
+                }
+            }
+            throw IllegalStateException(
+                "Auto-Free-Modell: alle ${candidates.size} Kandidaten fehlgeschlagen" +
+                    (autoError?.let { " (zuletzt: $it)" } ?: "")
+            )
+        }
         // Binary attachments (images/PDF) cannot be read via the embedded
         // OpenCode generate endpoint, and need a vision-capable model.
         // Temporarily switch to a vision model of another configured
@@ -1031,7 +1176,7 @@ private fun AgentScreen(
     fun send() {
         val text = input.trim()
         if ((text.isBlank() && attachments.isEmpty()) || sending) return
-        if (settings.selectedModelId.isBlank()) {
+        if (settings.selectedModelId.isBlank() && !settings.autoFreeModel) {
             status = "Bitte zuerst ein Modell auswählen."
             return
         }
@@ -1077,10 +1222,32 @@ private fun AgentScreen(
                 }) { Text("Leeren") }
             }
         }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Bestes Free-Modell automatisch")
+            Switch(
+                checked = settings.autoFreeModel,
+                onCheckedChange = { onSettingsChange(settings.copy(autoFreeModel = it)) }
+            )
+        }
+        if (settings.autoFreeModel) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AutoModelProfile.entries.forEach { profile ->
+                    Chip(profile.label, settings.autoModelProfile == profile) {
+                        onSettingsChange(settings.copy(autoModelProfile = profile))
+                    }
+                }
+            }
+        }
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = if (settings.selectedModelId.isBlank()) "Kein Modell ausgewählt"
+                    text = if (settings.autoFreeModel)
+                        "Auto-Free-Modell (${settings.autoModelProfile.label}, strikt Free)"
+                    else if (settings.selectedModelId.isBlank()) "Kein Modell ausgewählt"
                     else "${settings.selectedProviderLabel} · ${settings.selectedModelId}",
                     style = MaterialTheme.typography.titleSmall
                 )
@@ -1378,6 +1545,32 @@ private fun SettingsScreen(
         }
 
         SettingsGroup("Modelle & Reasoning") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Bestes Free-Modell automatisch wählen")
+                Switch(
+                    checked = settings.autoFreeModel,
+                    onCheckedChange = { onSettingsChange(settings.copy(autoFreeModel = it)) }
+                )
+            }
+            if (settings.autoFreeModel) {
+                Text(
+                    "Strikt Free: Die App bewertet alle Free-Modelle deiner Provider " +
+                        "für jeden Task (Coding, Kontext, Vision, Reasoning) und merkt " +
+                        "sich Fehler/Rate-Limits.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AutoModelProfile.entries.forEach { profile ->
+                        Chip(profile.label, settings.autoModelProfile == profile) {
+                            onSettingsChange(settings.copy(autoModelProfile = profile))
+                        }
+                    }
+                }
+            }
             Text("Reasoning-Stufe", style = MaterialTheme.typography.titleSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ReasoningEffort.entries.take(3).forEach { effort ->

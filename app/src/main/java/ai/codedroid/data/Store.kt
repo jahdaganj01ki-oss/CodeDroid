@@ -57,6 +57,7 @@ private object Crypto {
             ""
         }
     }
+
 }
 
 class Store(context: Context) {
@@ -151,7 +152,11 @@ class Store(context: Context) {
         selectedModelId = prefs.getString("selectedModelId", "") ?: "",
         selectedProviderLabel = prefs.getString("selectedProviderLabel", "") ?: "",
         diffApproval = prefs.getBoolean("diffApproval", true),
-        fixLoopRounds = prefs.getInt("fixLoopRounds", 3)
+        fixLoopRounds = prefs.getInt("fixLoopRounds", 3),
+        autoFreeModel = prefs.getBoolean("autoFreeModel", false),
+        autoModelProfile = runCatching {
+            AutoModelProfile.valueOf(prefs.getString("autoModelProfile", "BALANCED") ?: "BALANCED")
+        }.getOrDefault(AutoModelProfile.BALANCED)
     )
 
     fun saveSettings(settings: AppSettings) {
@@ -164,6 +169,25 @@ class Store(context: Context) {
             .putString("selectedProviderLabel", settings.selectedProviderLabel)
             .putBoolean("diffApproval", settings.diffApproval)
             .putInt("fixLoopRounds", settings.fixLoopRounds)
+            .putBoolean("autoFreeModel", settings.autoFreeModel)
+            .putString("autoModelProfile", settings.autoModelProfile.name)
             .apply()
+    }
+    /** Learned model health: key "provider|model" -> "failCount,lastFailMs,successCount". */
+    fun loadModelHealth(): MutableMap<String, String> {
+        val raw = prefs.getString("modelHealth", "") ?: ""
+        val map = mutableMapOf<String, String>()
+        raw.split("\n").forEach { line ->
+            val idx = line.lastIndexOf('=')
+            if (idx > 0) map[line.substring(0, idx)] = line.substring(idx + 1)
+        }
+        return map
+    }
+
+    fun saveModelHealth(map: Map<String, String>) {
+        prefs.edit().putString(
+            "modelHealth",
+            map.entries.joinToString("\n") { "${it.key}=${it.value}" }
+        ).apply()
     }
 }

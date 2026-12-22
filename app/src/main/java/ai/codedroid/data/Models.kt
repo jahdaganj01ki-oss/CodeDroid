@@ -68,6 +68,10 @@ enum class AgentMode(val label: String) {
     BUILD("Build")
 }
 
+enum class AutoModelProfile(val label: String) {
+    QUALITY("Qualität"), BALANCED("Ausgewogen"), SPEED("Geschwindigkeit")
+}
+
 data class AppSettings(
     val reasoningEffort: ReasoningEffort = ReasoningEffort.MEDIUM,
     val reasoningExclude: Boolean = false,
@@ -76,7 +80,9 @@ data class AppSettings(
     val selectedModelId: String = "",
     val selectedProviderLabel: String = "",
     val diffApproval: Boolean = true,
-    val fixLoopRounds: Int = 3
+    val fixLoopRounds: Int = 3,
+    val autoFreeModel: Boolean = false,
+    val autoModelProfile: AutoModelProfile = AutoModelProfile.BALANCED
 )
 
 data class Project(
