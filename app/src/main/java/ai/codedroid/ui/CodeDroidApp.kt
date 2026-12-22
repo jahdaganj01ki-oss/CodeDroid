@@ -420,7 +420,6 @@ private fun ProjectsScreen(
             )
         }
         status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-        }
         if (projects.isEmpty()) {
             Text("Noch keine Projekte.")
         }
