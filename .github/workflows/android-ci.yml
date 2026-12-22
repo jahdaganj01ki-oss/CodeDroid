@@ -32,6 +32,21 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      # OpenCode (MIT) runs embedded in the app so its free models work
+      # on-device. Pinned Android/Bionic aarch64 build, checksum-verified,
+      # placed as a native library so Android extracts it executable.
+      - name: Fetch embedded OpenCode runtime
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/jniLibs/arm64-v8a /tmp/opencode
+          cd /tmp/opencode
+          curl -fsSL -o opencode.deb https://github.com/bd-loser/opencode-bionic/releases/download/v2.6.6/opencode_2.6.6_aarch64.deb
+          echo "22a5deba419f26b1d7fa00161202830011582cce1c329981a5c401f8ba553f3d  opencode.deb" | sha256sum -c -
+          ar x opencode.deb
+          tar -xf data.tar.xz
+          cp data/data/com.termux/files/usr/bin/opencode "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libopencode.so"
+          ls -la "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/"
+
       - name: Generate Gradle wrapper
         run: gradle wrapper --gradle-version 8.9
 

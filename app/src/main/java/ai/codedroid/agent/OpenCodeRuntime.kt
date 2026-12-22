@@ -1,0 +1,94 @@
+package ai.codedroid.agent
+
+import android.content.Context
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * Runs the embedded OpenCode runtime (libopencode.so, an aarch64 Bionic
+ * build of OpenCode) as a local server on this phone. The Zen free models
+ * only run inside OpenCode itself, so CodeDroid ships OpenCode and talks
+ * to it over localhost — no PC, no Termux, no API key.
+ */
+object OpenCodeRuntime {
+
+    const val BASE_URL = "http://127.0.0.1:4096"
+
+    @Volatile
+    private var process: Process? = null
+
+    fun isRunning(): Boolean = process?.isAlive == true
+
+    fun logFile(context: Context): File = File(context.filesDir, "opencode.log")
+
+    fun logTail(context: Context, maxChars: Int = 2000): String =
+        runCatching { logFile(context).readText().takeLast(maxChars) }.getOrDefault("")
+
+    /** True if the local OpenCode server answers its health endpoint. */
+    fun isHealthy(): Boolean = try {
+        val connection = URL("$BASE_URL/api/health").openConnection() as HttpURLConnection
+        connection.connectTimeout = 1500
+        connection.readTimeout = 1500
+        val code = connection.responseCode
+        connection.disconnect()
+        code in 200..299
+    } catch (e: Exception) {
+        false
+    }
+
+    /**
+     * Starts the embedded server if needed and waits until it answers.
+     * Must be called from a background dispatcher. Returns a status text.
+     */
+    @Synchronized
+    fun ensureStarted(context: Context): String {
+        if (isHealthy()) return "OpenCode läuft bereits auf dem Handy."
+        val binary = File(context.applicationInfo.nativeLibraryDir, "libopencode.so")
+        if (!binary.exists()) {
+            return "Eingebettete OpenCode-Runtime fehlt in dieser APK " +
+                "(nativeLibraryDir=${context.applicationInfo.nativeLibraryDir})."
+        }
+        val home = File(context.filesDir, "opencode-home").apply { mkdirs() }
+        val config = File(home, ".config").apply { mkdirs() }
+        val data = File(home, ".local/share").apply { mkdirs() }
+        val cache = File(context.cacheDir, "opencode").apply { mkdirs() }
+        val work = File(home, "workspace").apply { mkdirs() }
+        return try {
+            val builder = ProcessBuilder(
+                binary.absolutePath,
+                "serve", "--hostname", "127.0.0.1", "--port", "4096"
+            )
+            builder.directory(work)
+            builder.redirectErrorStream(true)
+            builder.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile(context)))
+            builder.environment().apply {
+                put("HOME", home.absolutePath)
+                put("XDG_CONFIG_HOME", config.absolutePath)
+                put("XDG_DATA_HOME", data.absolutePath)
+                put("XDG_CACHE_HOME", cache.absolutePath)
+                put("TMPDIR", cache.absolutePath)
+                put("PATH", "/system/bin:/system/xbin")
+                put("TERM", "dumb")
+                put("OPENCODE_DISABLE_AUTOUPDATE", "1")
+            }
+            process = builder.start()
+            val deadline = System.currentTimeMillis() + 45_000
+            while (System.currentTimeMillis() < deadline) {
+                if (isHealthy()) return "OpenCode läuft auf dem Handy (Port 4096)."
+                if (process?.isAlive != true) break
+                Thread.sleep(500)
+            }
+            val tail = logTail(context, 600).trim()
+            "OpenCode-Server antwortet noch nicht." +
+                if (tail.isNotBlank()) " Log: $tail" else ""
+        } catch (e: Exception) {
+            "OpenCode konnte nicht gestartet werden: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
+    fun stop() {
+        process?.destroy()
+        process = null
+    }
+}

@@ -39,15 +39,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import android.app.Activity
-import android.content.Intent
-import android.content.pm.PackageManager
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import ai.codedroid.agent.BuildEngine
+import ai.codedroid.agent.OpenCodeRuntime
 import ai.codedroid.agent.ParsedChanges
 import ai.codedroid.data.Account
 import ai.codedroid.data.AgentMode
@@ -121,6 +117,9 @@ fun CodeDroidApp() {
                         }
                     }
                     // One catalog per configured account, deduplicated per provider.
+                    if (accounts.any { it.provider == ProviderKind.OPENCODE_SERVER }) {
+                        runCatching { OpenCodeRuntime.ensureStarted(context) }
+                    }
                     accounts.forEach { account ->
                         runCatching { all += ProviderApi.fetchModels(account) }
                     }
@@ -1144,45 +1143,6 @@ private fun ModelsScreen(
 }
 
 
-/**
- * Starts `opencode serve` inside Termux on this phone via the RUN_COMMAND
- * intent, so the Zen free models run in OpenCode itself, on-device.
- * Requires Termux with OpenCode installed, allow-external-apps=true in
- * ~/.termux/termux.properties and the RUN_COMMAND permission granted.
- */
-private fun startOpenCodeInTermux(context: android.content.Context): String {
-    val permission = "com.termux.permission.RUN_COMMAND"
-    if (ContextCompat.checkSelfPermission(context, permission) !=
-        PackageManager.PERMISSION_GRANTED
-    ) {
-        (context as? Activity)?.let { activity ->
-            ActivityCompat.requestPermissions(activity, arrayOf(permission), 4711)
-        }
-        return "Bitte die Berechtigung \"Befehle in Termux ausführen\" erlauben " +
-            "(ggf. unter App-Info → Berechtigungen → Weitere Berechtigungen) und erneut tippen."
-    }
-    return try {
-        val intent = Intent("com.termux.RUN_COMMAND").apply {
-            setClassName("com.termux", "com.termux.app.RunCommandService")
-            putExtra(
-                "com.termux.RUN_COMMAND_PATH",
-                "/data/data/com.termux/files/usr/bin/opencode"
-            )
-            putExtra(
-                "com.termux.RUN_COMMAND_ARGUMENTS",
-                arrayOf("serve", "--hostname", "127.0.0.1", "--port", "4096")
-            )
-            putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
-        }
-        context.startService(intent)
-        "Startbefehl an Termux gesendet. Kurz warten, dann beim Account " +
-            "\"Verbindung testen\" tippen."
-    } catch (e: Exception) {
-        "Termux nicht erreichbar (${e.message ?: e.javaClass.simpleName}). " +
-            "Ist Termux installiert und allow-external-apps=true gesetzt?"
-    }
-}
-
 @Composable
 private fun SettingsScreen(
     accounts: List<Account>,
@@ -1196,7 +1156,7 @@ private fun SettingsScreen(
     val testResults = remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    var termuxStatus by remember { mutableStateOf<String?>(null) }
+    var openCodeStatus by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -1229,18 +1189,22 @@ private fun SettingsScreen(
             }
             Button(onClick = { showAddAccount = true }) { Text("Account hinzufügen") }
             Spacer(Modifier.height(4.dp))
-            Text("OpenCode Free-Modelle auf dem Handy", style = MaterialTheme.typography.titleSmall)
+            Text("OpenCode Free-Modelle in der App", style = MaterialTheme.typography.titleSmall)
             Text(
-                "Die Zen-Free-Modelle laufen nur in OpenCode selbst. Mit Termux läuft OpenCode " +
-                    "direkt auf dem Handy — kein PC nötig. Einmalig in Termux installieren " +
-                    "(siehe Anleitung im Chat), dann hier den Server starten und den Provider " +
-                    "\"OpenCode auf dem Handy\" hinzufügen.",
+                "OpenCode ist in CodeDroid eingebettet und läuft direkt auf dem Handy — " +
+                    "kein PC, kein Termux. Provider \"OpenCode Free-Modelle (in der App)\" " +
+                    "hinzufügen, Server startet automatisch, Free-Modell im Modelle-Tab wählen.",
                 style = MaterialTheme.typography.bodySmall
             )
             OutlinedButton(onClick = {
-                termuxStatus = startOpenCodeInTermux(context)
-            }) { Text("OpenCode-Server in Termux starten") }
-            termuxStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                openCodeStatus = "Starte OpenCode …"
+                scope.launch {
+                    openCodeStatus = withContext(Dispatchers.IO) {
+                        OpenCodeRuntime.ensureStarted(context)
+                    }
+                }
+            }) { Text("OpenCode-Server starten / prüfen") }
+            openCodeStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             Spacer(Modifier.height(4.dp))
             Text("Account-Wechsel", style = MaterialTheme.typography.titleSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

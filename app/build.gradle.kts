@@ -20,6 +20,10 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+        // Embedded OpenCode runtime is an aarch64 binary
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     buildTypes {
@@ -34,6 +38,13 @@ android {
 
     buildFeatures {
         compose = true
+    }
+
+    packaging {
+        jniLibs {
+            // Extract libopencode.so to the native library dir so it can be executed
+            useLegacyPackaging = true
+        }
     }
 
     compileOptions {
