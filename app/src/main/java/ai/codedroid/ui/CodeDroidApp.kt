@@ -50,8 +50,12 @@ import ai.codedroid.data.ProviderKind
 import ai.codedroid.data.ReasoningEffort
 import ai.codedroid.data.Store
 import ai.codedroid.data.SwitchStrategy
+import ai.codedroid.net.ChatApi
+import ai.codedroid.net.ChatException
+import ai.codedroid.net.ChatMessage
 import ai.codedroid.net.ProviderApi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -129,7 +133,7 @@ fun CodeDroidApp() {
             Spacer(Modifier.height(12.dp))
             when (tab) {
                 Tab.PROJECTS -> ProjectsScreen()
-                Tab.AGENT -> AgentScreen(settings) { tab = Tab.MODELS }
+                Tab.AGENT -> AgentScreen(accounts, models, settings) { tab = Tab.MODELS }
                 Tab.MODELS -> ModelsScreen(
                     models = models,
                     loading = modelsLoading,
@@ -198,42 +202,194 @@ private fun ProjectsScreen() {
 }
 
 @Composable
-private fun AgentScreen(settings: AppSettings, onPickModel: () -> Unit) {
-    var mode by remember { mutableStateOf(AgentMode.BUILD) }
+private fun AgentScreen(
+    accounts: List<Account>,
+    models: List<ModelInfo>,
+    settings: AppSettings,
+    onPickModel: () -> Unit
+) {
+    var mode by remember { mutableStateOf(AgentMode.ASK) }
     var input by remember { mutableStateOf("") }
+    var messages by remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
+    var sending by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var roundRobinIndex by remember { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
+    var sendJob by remember { mutableStateOf<Job?>(null) }
+
+    fun systemPrompt(): String = when (mode) {
+        AgentMode.ASK -> "Du bist CodeDroid, ein KI-Coding-Agent für Android-Apps. " +
+            "Ask-Modus: Beantworte Fragen und erkläre Code. Ändere nichts. Antworte auf Deutsch."
+        AgentMode.PLAN -> "Du bist CodeDroid, ein KI-Coding-Agent für Android-Apps. " +
+            "Plan-Modus: Erstelle einen konkreten Umsetzungsplan mit Schritten, betroffenen Dateien, " +
+            "Risiken und offenen Rückfragen. Schreibe noch keinen Code. Antworte auf Deutsch."
+        AgentMode.BUILD -> "Du bist CodeDroid, ein KI-Coding-Agent für Android-Apps. " +
+            "Build-Modus: Beschreibe die Umsetzung Schritt für Schritt mit Code. " +
+            "Dateiänderungen und GitHub-Push folgen in M3/M4. Antworte auf Deutsch."
+    }
+
+    fun send() {
+        val text = input.trim()
+        if (text.isBlank() || sending) return
+        if (settings.selectedModelId.isBlank()) {
+            status = "Bitte zuerst ein Modell auswählen."
+            return
+        }
+        val candidates = accounts.filter { it.provider.label == settings.selectedProviderLabel }
+        if (candidates.isEmpty()) {
+            status = "Kein Account für ${settings.selectedProviderLabel}. " +
+                "Bitte in den Einstellungen einen Account hinzufügen."
+            return
+        }
+        val ordered = when (settings.switchStrategy) {
+            SwitchStrategy.MANUAL -> listOf(candidates.first())
+            SwitchStrategy.ROUND_ROBIN -> {
+                val start = roundRobinIndex % candidates.size
+                roundRobinIndex += 1
+                candidates.drop(start) + candidates.take(start)
+            }
+            SwitchStrategy.AUTO_ON_ERROR, SwitchStrategy.PRIORITY -> candidates
+        }
+        val modelSupportsReasoning = models.firstOrNull { it.id == settings.selectedModelId }
+            ?.supportsReasoning ?: (settings.selectedProviderLabel == ProviderKind.OPENROUTER.label)
+
+        input = ""
+        status = null
+        val history = messages + ChatMessage("user", text)
+        messages = history + ChatMessage("assistant", "")
+        sending = true
+
+        sendJob = scope.launch {
+            var lastError: String? = null
+            var succeeded = false
+            for ((index, account) in ordered.withIndex()) {
+                try {
+                    if (index > 0) {
+                        status = "Wechsle zu Account „${account.name}“ …"
+                        messages = history + ChatMessage("assistant", "")
+                    }
+                    withContext(Dispatchers.IO) {
+                        ChatApi.streamChat(
+                            account = account,
+                            modelId = settings.selectedModelId,
+                            messages = listOf(ChatMessage("system", systemPrompt())) + history,
+                            settings = settings,
+                            modelSupportsReasoning = modelSupportsReasoning
+                        ) { contentDelta, reasoningDelta ->
+                            scope.launch(Dispatchers.Main) {
+                                val current = messages
+                                if (current.isNotEmpty()) {
+                                    val last = current.last()
+                                    messages = current.dropLast(1) + last.copy(
+                                        content = last.content + contentDelta,
+                                        reasoning = last.reasoning + reasoningDelta
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    succeeded = true
+                    status = if (index > 0) "Antwort über Account „${account.name}“." else null
+                    break
+                } catch (e: ChatException) {
+                    lastError = e.message
+                    if (!e.isRetryableWithNextAccount) break
+                } catch (e: Exception) {
+                    if (e is kotlinx.coroutines.CancellationException) {
+                        status = "Abgebrochen."
+                        sending = false
+                        return@launch
+                    }
+                    lastError = e.message ?: e.javaClass.simpleName
+                    // Network errors also try the next account when strategy allows it.
+                    if (settings.switchStrategy == SwitchStrategy.MANUAL) break
+                }
+            }
+            if (!succeeded) {
+                status = "Fehler: ${lastError ?: "unbekannt"}"
+                if (messages.lastOrNull()?.content.isNullOrBlank()) {
+                    messages = history
+                }
+            }
+            sending = false
+        }
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AgentMode.entries.forEach { entry ->
                 Chip(entry.label, mode == entry) { mode = entry }
             }
+            Spacer(Modifier.weight(1f))
+            if (messages.isNotEmpty() && !sending) {
+                TextButton(onClick = { messages = emptyList(); status = null }) { Text("Leeren") }
+            }
         }
         Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = if (settings.selectedModelId.isBlank()) "Kein Modell ausgewählt"
                     else "${settings.selectedProviderLabel} · ${settings.selectedModelId}",
                     style = MaterialTheme.typography.titleSmall
                 )
-                Text("Reasoning: ${settings.reasoningEffort.label}" +
-                    if (settings.reasoningExclude) " (Ausgabe ausgeblendet)" else "")
+                Text(
+                    "Reasoning: ${settings.reasoningEffort.label}" +
+                        (if (settings.reasoningExclude) " (Ausgabe ausgeblendet)" else "") +
+                        " · Wechsel: ${settings.switchStrategy.label}",
+                    style = MaterialTheme.typography.bodySmall
+                )
                 OutlinedButton(onClick = onPickModel) { Text("Modell wählen") }
             }
         }
-        Text(
-            when (mode) {
-                AgentMode.ASK -> "Ask: Fragen zum Projekt beantworten, nur lesen."
-                AgentMode.PLAN -> "Plan: Aufgabe analysieren und Plan erstellen, nichts ändern."
-                AgentMode.BUILD -> "Build: Plan ausführen, Diff zeigen, auf main pushen, Actions-Build beobachten."
+        status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(messages) { message ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            if (message.role == "user") "Du" else "CodeDroid",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        if (message.reasoning.isNotBlank() && !settings.reasoningExclude) {
+                            Text(
+                                message.reasoning,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            message.content.ifBlank { if (sending) "…" else "" },
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
             }
-        )
+        }
         OutlinedTextField(
             value = input,
             onValueChange = { input = it },
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("Aufgabe beschreiben") },
-            minLines = 3
+            label = {
+                Text(
+                    when (mode) {
+                        AgentMode.ASK -> "Frage stellen"
+                        AgentMode.PLAN -> "Aufgabe für den Plan beschreiben"
+                        AgentMode.BUILD -> "Aufgabe beschreiben"
+                    }
+                )
+            },
+            minLines = 2,
+            enabled = !sending
         )
-        Button(onClick = {}, enabled = false) { Text("Chat kommt in M2") }
+        if (sending) {
+            Button(onClick = { sendJob?.cancel() }) { Text("Stopp") }
+        } else {
+            Button(onClick = { send() }, enabled = input.isNotBlank()) { Text("Senden") }
+        }
+        Spacer(Modifier.height(8.dp))
     }
 }
 
