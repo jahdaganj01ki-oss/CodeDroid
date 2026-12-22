@@ -28,10 +28,10 @@ object ProviderPresets {
             "Free Endpoints für Prototyping (Developer Program)"),
         ProviderPreset("OpenCode Zen", ProviderKind.OPENCODE_ZEN, "https://opencode.ai/zen/v1",
             "Kuratierte Coding-Modelle, Endpunkt-Routing pro Modell"),
-        ProviderPreset("OpenCode Server (Free-Modelle)", ProviderKind.OPENCODE_SERVER, "http://192.168.1.10:4096",
-            "Eigener OpenCode-2-Server (opencode serve) im Heimnetz — nur so laufen die Zen-Free-Modelle, " +
-                "weil sie an OpenCode selbst gebunden sind. IP des PCs eintragen, " +
-                "Server-Passwort optional als Key", keyOptional = true, editableBaseUrl = true),
+        ProviderPreset("OpenCode auf dem Handy (Free-Modelle)", ProviderKind.OPENCODE_SERVER, "http://127.0.0.1:4096",
+            "OpenCode läuft per Termux direkt auf dem Handy — nur so laufen die Zen-Free-Modelle, " +
+                "weil sie an OpenCode selbst gebunden sind. Kein PC nötig. " +
+                "Server unten in den Einstellungen starten", keyOptional = true, editableBaseUrl = true),
         ProviderPreset("OpenCode Go", ProviderKind.OPENCODE_ZEN, "https://opencode.ai/zen/go/v1",
             "Abo-Modelle über den Go-Endpunkt, gleiches Endpunkt-Routing wie Zen"),
         ProviderPreset("Cloudflare Workers AI", ProviderKind.CLOUDFLARE, "",
