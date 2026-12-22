@@ -62,19 +62,27 @@ object ProviderApi {
                 "HTTP $code vom OpenCode-Server — läuft 'opencode serve' und stimmt die IP?"
             )
         }
-        val data = JSONObject(body).optJSONArray("data") ?: return emptyList()
-        val models = mutableListOf<ModelInfo>()
-        for (i in 0 until data.length()) {
-            val item = data.getJSONObject(i)
-            if (item.has("enabled") && !item.optBoolean("enabled", true)) continue
+        val root = JSONObject(body)
+        val dataArray = root.optJSONArray("data")
+            ?: root.optJSONArray("models")
+            ?: root.optJSONObject("data")?.let { obj ->
+                org.json.JSONArray().apply {
+                    val keys = obj.keys()
+                    while (keys.hasNext()) put(obj.optJSONObject(keys.next()))
+                }
+            }
+            ?: return emptyList()
+        val all = mutableListOf<ModelInfo>()
+        for (i in 0 until dataArray.length()) {
+            val item = dataArray.optJSONObject(i) ?: continue
             val providerID = item.optString("providerID")
             val modelID = item.optString("modelID").ifBlank { item.optString("id") }
             if (providerID.isBlank() || modelID.isBlank()) continue
             val cost = item.optJSONArray("cost")?.optJSONObject(0)
             val inputPrice = cost?.optDouble("input", 0.0) ?: 0.0
             val outputPrice = cost?.optDouble("output", 0.0) ?: 0.0
-            val isFree = inputPrice == 0.0 && outputPrice == 0.0
-            if (!isFree && !providerID.startsWith("opencode")) continue
+            val isFree = inputPrice == 0.0 && outputPrice == 0.0 ||
+                modelID.contains("free", ignoreCase = true)
             val capabilities = item.optJSONObject("capabilities")
             val modalities = mutableListOf<String>()
             capabilities?.optJSONArray("input")?.let { array ->
@@ -83,7 +91,7 @@ object ProviderApi {
             val supported = mutableListOf<String>()
             if (capabilities?.optBoolean("tools", false) == true) supported.add("tools")
             if ((item.optJSONArray("variants")?.length() ?: 0) > 0) supported.add("reasoning")
-            models.add(
+            all.add(
                 ModelInfo(
                     id = "$providerID/$modelID",
                     name = item.optString("name", modelID),
@@ -97,9 +105,13 @@ object ProviderApi {
                 )
             )
         }
-        return models.sortedWith(
+        val preferred = all.filter {
+            it.isFree || it.id.startsWith("opencode")
+        }
+        val result = if (preferred.isNotEmpty()) preferred else all
+        return result.sortedWith(
             compareByDescending<ModelInfo> { it.isFree }.thenBy { it.name.lowercase() }
-        )
+        ).take(400)
     }
 
     /** Loads the model catalog. Without an account, the public OpenRouter catalog is used. */
@@ -134,7 +146,7 @@ object ProviderApi {
             item.optJSONArray("supported_parameters")?.let { array ->
                 for (j in 0 until array.length()) supported.add(array.optString(j))
             }
-            models.add(
+            all.add(
                 ModelInfo(
                     id = item.optString("id"),
                     name = item.optString("name", item.optString("id")),
