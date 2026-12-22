@@ -42,6 +42,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import ai.codedroid.agent.BuildEngine
+import ai.codedroid.agent.ParsedChanges
 import ai.codedroid.data.Account
 import ai.codedroid.data.AgentMode
 import ai.codedroid.data.AppSettings
@@ -61,6 +63,7 @@ import ai.codedroid.net.ChatMessage
 import ai.codedroid.net.ProviderApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -153,7 +156,7 @@ fun CodeDroidApp() {
                         store.saveSelectedProjectId(id)
                     }
                 )
-                Tab.AGENT -> AgentScreen(accounts, models, settings, projects.firstOrNull { it.id == selectedProjectId }) { tab = Tab.MODELS }
+                Tab.AGENT -> AgentScreen(accounts, models, settings, projects.firstOrNull { it.id == selectedProjectId }, githubToken) { tab = Tab.MODELS }
                 Tab.MODELS -> ModelsScreen(
                     models = models,
                     loading = modelsLoading,
@@ -568,12 +571,18 @@ private fun ExistingRepoDialog(
     )
 }
 
+private data class PendingBuild(
+    val changes: ParsedChanges,
+    val currentFiles: Map<String, String>
+)
+
 @Composable
 private fun AgentScreen(
     accounts: List<Account>,
     models: List<ModelInfo>,
     settings: AppSettings,
     project: Project?,
+    githubToken: String,
     onPickModel: () -> Unit
 ) {
     var mode by remember { mutableStateOf(AgentMode.ASK) }
@@ -582,6 +591,7 @@ private fun AgentScreen(
     var sending by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var roundRobinIndex by remember { mutableStateOf(0) }
+    var pendingBuild by remember { mutableStateOf<PendingBuild?>(null) }
     val scope = rememberCoroutineScope()
     var sendJob by remember { mutableStateOf<Job?>(null) }
 
@@ -590,15 +600,254 @@ private fun AgentScreen(
             " Aktuelles Projekt: ${it.name} (GitHub: ${it.fullName}, Branch ${it.branch})."
         } ?: ""
         return when (mode) {
-        AgentMode.ASK -> "Du bist CodeDroid, ein KI-Coding-Agent für Android-Apps. " +
-            "Ask-Modus: Beantworte Fragen und erkläre Code. Ändere nichts. Antworte auf Deutsch."
-        AgentMode.PLAN -> "Du bist CodeDroid, ein KI-Coding-Agent für Android-Apps. " +
-            "Plan-Modus: Erstelle einen konkreten Umsetzungsplan mit Schritten, betroffenen Dateien, " +
-            "Risiken und offenen Rückfragen. Schreibe noch keinen Code. Antworte auf Deutsch."
-        AgentMode.BUILD -> "Du bist CodeDroid, ein KI-Coding-Agent für Android-Apps. " +
-            "Build-Modus: Beschreibe die Umsetzung Schritt für Schritt mit Code. " +
-            "Dateiänderungen und GitHub-Push folgen in M4. Antworte auf Deutsch."
+            AgentMode.ASK -> "Du bist CodeDroid, ein KI-Coding-Agent für Android-Apps. " +
+                "Ask-Modus: Beantworte Fragen und erkläre Code. Ändere nichts. Antworte auf Deutsch."
+            AgentMode.PLAN -> "Du bist CodeDroid, ein KI-Coding-Agent für Android-Apps. " +
+                "Plan-Modus: Erstelle einen konkreten Umsetzungsplan mit Schritten, betroffenen Dateien, " +
+                "Risiken und offenen Rückfragen. Schreibe noch keinen Code. Antworte auf Deutsch."
+            AgentMode.BUILD -> "Du bist CodeDroid, ein KI-Coding-Agent für Android-Apps. " +
+                "Build-Modus: Setze die Aufgabe um. Antworte auf Deutsch.\n" +
+                BuildEngine.FORMAT_INSTRUCTIONS
         } + projectContext
+    }
+
+    fun orderedAccounts(): List<Account> {
+        val candidates = accounts.filter { it.provider.label == settings.selectedProviderLabel }
+        return when (settings.switchStrategy) {
+            SwitchStrategy.MANUAL -> candidates.take(1)
+            SwitchStrategy.ROUND_ROBIN -> {
+                if (candidates.isEmpty()) candidates else {
+                    val start = roundRobinIndex % candidates.size
+                    roundRobinIndex += 1
+                    candidates.drop(start) + candidates.take(start)
+                }
+            }
+            SwitchStrategy.AUTO_ON_ERROR, SwitchStrategy.PRIORITY -> candidates
+        }
+    }
+
+    fun appendToLast(contentDelta: String, reasoningDelta: String) {
+        scope.launch(Dispatchers.Main) {
+            val current = messages
+            if (current.isNotEmpty()) {
+                val last = current.last()
+                messages = current.dropLast(1) + last.copy(
+                    content = last.content + contentDelta,
+                    reasoning = last.reasoning + reasoningDelta
+                )
+            }
+        }
+    }
+
+    fun setLastContent(content: String) {
+        val current = messages
+        if (current.isNotEmpty()) {
+            messages = current.dropLast(1) + current.last().copy(content = content)
+        }
+    }
+
+    /** Streams a model answer into the last assistant message, switching accounts per strategy. */
+    suspend fun callModel(promptMessages: List<ChatMessage>): String {
+        val ordered = orderedAccounts()
+        if (ordered.isEmpty()) {
+            throw IllegalStateException(
+                "Kein Account für ${settings.selectedProviderLabel}. " +
+                    "Bitte in den Einstellungen einen Account hinzufügen."
+            )
+        }
+        val modelSupportsReasoning = models.firstOrNull { it.id == settings.selectedModelId }
+            ?.supportsReasoning ?: (settings.selectedProviderLabel == ProviderKind.OPENROUTER.label)
+        var lastError: String? = null
+        for ((index, account) in ordered.withIndex()) {
+            try {
+                if (index > 0) {
+                    status = "Wechsle zu Account „${account.name}“ …"
+                    setLastContent("")
+                }
+                val builder = StringBuilder()
+                withContext(Dispatchers.IO) {
+                    ChatApi.streamChat(
+                        account = account,
+                        modelId = settings.selectedModelId,
+                        messages = promptMessages,
+                        settings = settings,
+                        modelSupportsReasoning = modelSupportsReasoning
+                    ) { contentDelta, reasoningDelta ->
+                        builder.append(contentDelta)
+                        appendToLast(contentDelta, reasoningDelta)
+                    }
+                }
+                if (index > 0) status = "Antwort über Account „${account.name}“."
+                return builder.toString()
+            } catch (e: ChatException) {
+                lastError = e.message
+                if (!e.isRetryableWithNextAccount) break
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                lastError = e.message ?: e.javaClass.simpleName
+                if (settings.switchStrategy == SwitchStrategy.MANUAL) break
+            }
+        }
+        throw IllegalStateException(lastError ?: "Unbekannter Fehler")
+    }
+
+    suspend fun pushAndFixLoop(initial: PendingBuild) {
+        val currentProject = project ?: return
+        var currentFiles = initial.currentFiles
+        var changes = initial.changes
+        for (round in 0..settings.fixLoopRounds) {
+            status = if (round == 0) "Pushe auf ${currentProject.branch} …"
+            else "Fix-Runde $round: pushe Korrektur …"
+            val commitSha = withContext(Dispatchers.IO) {
+                GitHubApi.pushFiles(
+                    githubToken, currentProject.owner, currentProject.repo,
+                    currentProject.branch, changes.files, changes.commitMessage
+                )
+            }
+            currentFiles = currentFiles + changes.files
+            status = "Commit ${commitSha.take(7)} gepusht — Build läuft …"
+            var run: ActionsRun? = null
+            for (attempt in 0 until 48) {
+                delay(15_000)
+                val runs = withContext(Dispatchers.IO) {
+                    GitHubApi.listActionsRuns(githubToken, currentProject.owner, currentProject.repo)
+                }
+                run = runs.firstOrNull { it.headSha == commitSha }
+                if (run != null) {
+                    status = "Build ${run.status}" + (run.conclusion?.let { " / $it" } ?: "") +
+                        " (Commit ${commitSha.take(7)})"
+                    if (run.status == "completed") break
+                }
+            }
+            val finishedRun = run
+            if (finishedRun == null || finishedRun.status != "completed") {
+                status = "Build-Status konnte nicht ermittelt werden. " +
+                    "Bitte im Projekte-Tab nachsehen."
+                return
+            }
+            if (finishedRun.conclusion == "success") {
+                status = "Build grün ✅ Debug-APK liegt als Artifact im Actions-Lauf bereit."
+                return
+            }
+            if (round >= settings.fixLoopRounds) {
+                status = "Build rot nach ${settings.fixLoopRounds} Fix-Runden. " +
+                    "Logs im Projekte-Tab bzw. auf GitHub ansehen."
+                return
+            }
+            status = "Build rot — lese Logs und lasse das Modell korrigieren …"
+            val logs = withContext(Dispatchers.IO) {
+                GitHubApi.downloadRunLogs(
+                    githubToken, currentProject.owner, currentProject.repo, finishedRun.id
+                )
+            }
+            messages = messages + ChatMessage("assistant", "")
+            val fixResponse = callModel(
+                listOf(
+                    ChatMessage("system", systemPrompt()),
+                    ChatMessage(
+                        "user",
+                        "Der GitHub-Actions-Build ist fehlgeschlagen. Behebe die Ursache.\n\n" +
+                            "Build-Logs (Auszug):\n$logs\n\n" +
+                            BuildEngine.projectContext(currentFiles)
+                    )
+                )
+            )
+            val fixChanges = BuildEngine.parse(fixResponse)
+            if (fixChanges.files.isEmpty()) {
+                setLastContent(fixResponse)
+                status = "Das Modell hat keine Dateiänderungen geliefert. Fix-Loop gestoppt."
+                return
+            }
+            setLastContent(
+                fixChanges.explanation + "\n\nGeänderte Dateien:\n" +
+                    fixChanges.files.keys.joinToString("\n") { "• $it" }
+            )
+            changes = fixChanges
+        }
+    }
+
+    fun startPush(pending: PendingBuild) {
+        pendingBuild = null
+        sending = true
+        sendJob = scope.launch {
+            try {
+                pushAndFixLoop(pending)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                status = "Abgebrochen."
+            } catch (e: Exception) {
+                status = "Fehler: ${e.message}"
+            } finally {
+                sending = false
+            }
+        }
+    }
+
+    fun sendBuild(text: String) {
+        val currentProject = project
+        if (currentProject == null) {
+            status = "Bitte zuerst im Projekte-Tab ein Projekt auswählen."
+            return
+        }
+        if (githubToken.isBlank()) {
+            status = "GitHub-Token fehlt (Einstellungen → GitHub)."
+            return
+        }
+        input = ""
+        status = "Lade Projektdateien …"
+        val history = messages + ChatMessage("user", text)
+        messages = history + ChatMessage("assistant", "")
+        sending = true
+        sendJob = scope.launch {
+            try {
+                val currentFiles = withContext(Dispatchers.IO) {
+                    val paths = GitHubApi.listFiles(
+                        githubToken, currentProject.owner, currentProject.repo, currentProject.branch
+                    ).filter { BuildEngine.isTextFile(it) }.take(60)
+                    paths.associateWith { path ->
+                        runCatching {
+                            GitHubApi.readFile(
+                                githubToken, currentProject.owner, currentProject.repo,
+                                currentProject.branch, path
+                            )
+                        }.getOrDefault("")
+                    }.filterValues { it.isNotEmpty() && it.length < 60_000 }
+                }
+                status = null
+                val lastPlan = history.lastOrNull { it.role == "assistant" }?.content
+                    ?.take(4000)?.let { "\n\nVorheriger Plan/Kontext:\n$it" } ?: ""
+                val response = callModel(
+                    listOf(
+                        ChatMessage("system", systemPrompt()),
+                        ChatMessage(
+                            "user",
+                            "Aufgabe: $text$lastPlan\n\n" + BuildEngine.projectContext(currentFiles)
+                        )
+                    )
+                )
+                val parsed = BuildEngine.parse(response)
+                if (parsed.files.isEmpty()) {
+                    status = "Keine Dateiänderungen in der Antwort gefunden."
+                    return@launch
+                }
+                setLastContent(
+                    parsed.explanation + "\n\nGeänderte Dateien:\n" +
+                        parsed.files.keys.joinToString("\n") { "• $it" }
+                )
+                val pending = PendingBuild(parsed, currentFiles)
+                if (settings.diffApproval) {
+                    pendingBuild = pending
+                    status = "Änderungen bereit — bitte prüfen und freigeben."
+                } else {
+                    pushAndFixLoop(pending)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                status = "Abgebrochen."
+            } catch (e: Exception) {
+                status = "Fehler: ${e.message}"
+            } finally {
+                sending = false
+            }
+        }
     }
 
     fun send() {
@@ -608,83 +857,26 @@ private fun AgentScreen(
             status = "Bitte zuerst ein Modell auswählen."
             return
         }
-        val candidates = accounts.filter { it.provider.label == settings.selectedProviderLabel }
-        if (candidates.isEmpty()) {
-            status = "Kein Account für ${settings.selectedProviderLabel}. " +
-                "Bitte in den Einstellungen einen Account hinzufügen."
+        if (mode == AgentMode.BUILD) {
+            sendBuild(text)
             return
         }
-        val ordered = when (settings.switchStrategy) {
-            SwitchStrategy.MANUAL -> listOf(candidates.first())
-            SwitchStrategy.ROUND_ROBIN -> {
-                val start = roundRobinIndex % candidates.size
-                roundRobinIndex += 1
-                candidates.drop(start) + candidates.take(start)
-            }
-            SwitchStrategy.AUTO_ON_ERROR, SwitchStrategy.PRIORITY -> candidates
-        }
-        val modelSupportsReasoning = models.firstOrNull { it.id == settings.selectedModelId }
-            ?.supportsReasoning ?: (settings.selectedProviderLabel == ProviderKind.OPENROUTER.label)
-
         input = ""
         status = null
         val history = messages + ChatMessage("user", text)
         messages = history + ChatMessage("assistant", "")
         sending = true
-
         sendJob = scope.launch {
-            var lastError: String? = null
-            var succeeded = false
-            for ((index, account) in ordered.withIndex()) {
-                try {
-                    if (index > 0) {
-                        status = "Wechsle zu Account „${account.name}“ …"
-                        messages = history + ChatMessage("assistant", "")
-                    }
-                    withContext(Dispatchers.IO) {
-                        ChatApi.streamChat(
-                            account = account,
-                            modelId = settings.selectedModelId,
-                            messages = listOf(ChatMessage("system", systemPrompt())) + history,
-                            settings = settings,
-                            modelSupportsReasoning = modelSupportsReasoning
-                        ) { contentDelta, reasoningDelta ->
-                            scope.launch(Dispatchers.Main) {
-                                val current = messages
-                                if (current.isNotEmpty()) {
-                                    val last = current.last()
-                                    messages = current.dropLast(1) + last.copy(
-                                        content = last.content + contentDelta,
-                                        reasoning = last.reasoning + reasoningDelta
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    succeeded = true
-                    status = if (index > 0) "Antwort über Account „${account.name}“." else null
-                    break
-                } catch (e: ChatException) {
-                    lastError = e.message
-                    if (!e.isRetryableWithNextAccount) break
-                } catch (e: Exception) {
-                    if (e is kotlinx.coroutines.CancellationException) {
-                        status = "Abgebrochen."
-                        sending = false
-                        return@launch
-                    }
-                    lastError = e.message ?: e.javaClass.simpleName
-                    // Network errors also try the next account when strategy allows it.
-                    if (settings.switchStrategy == SwitchStrategy.MANUAL) break
-                }
+            try {
+                callModel(listOf(ChatMessage("system", systemPrompt())) + history)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                status = "Abgebrochen."
+            } catch (e: Exception) {
+                status = "Fehler: ${e.message}"
+                if (messages.lastOrNull()?.content.isNullOrBlank()) messages = history
+            } finally {
+                sending = false
             }
-            if (!succeeded) {
-                status = "Fehler: ${lastError ?: "unbekannt"}"
-                if (messages.lastOrNull()?.content.isNullOrBlank()) {
-                    messages = history
-                }
-            }
-            sending = false
         }
     }
 
@@ -695,7 +887,11 @@ private fun AgentScreen(
             }
             Spacer(Modifier.weight(1f))
             if (messages.isNotEmpty() && !sending) {
-                TextButton(onClick = { messages = emptyList(); status = null }) { Text("Leeren") }
+                TextButton(onClick = {
+                    messages = emptyList()
+                    status = null
+                    pendingBuild = null
+                }) { Text("Leeren") }
             }
         }
         Card(Modifier.fillMaxWidth()) {
@@ -709,6 +905,11 @@ private fun AgentScreen(
                     "Reasoning: ${settings.reasoningEffort.label}" +
                         (if (settings.reasoningExclude) " (Ausgabe ausgeblendet)" else "") +
                         " · Wechsel: ${settings.switchStrategy.label}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text(
+                    text = project?.let { "Projekt: ${it.name} (${it.fullName} · ${it.branch})" }
+                        ?: "Kein Projekt ausgewählt",
                     style = MaterialTheme.typography.bodySmall
                 )
                 OutlinedButton(onClick = onPickModel) { Text("Modell wählen") }
@@ -741,6 +942,35 @@ private fun AgentScreen(
                 }
             }
         }
+        pendingBuild?.let { pending ->
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Änderungen freigeben?", style = MaterialTheme.typography.titleSmall)
+                    Text("Commit: ${pending.changes.commitMessage}", style = MaterialTheme.typography.bodySmall)
+                    pending.changes.files.forEach { (path, content) ->
+                        val old = pending.currentFiles[path]
+                        val (added, removed) = BuildEngine.diffStats(old, content)
+                        Text(
+                            "• $path " + if (old == null) "(neu, +$added Zeilen)"
+                            else "(+$added / -$removed Zeilen)",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Text(
+                        "Nach dem Push wird der Build beobachtet; bei Fehlern korrigiert " +
+                            "das Modell automatisch (max. ${settings.fixLoopRounds} Runden).",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { startPush(pending) }) { Text("Pushen & Build beobachten") }
+                        TextButton(onClick = {
+                            pendingBuild = null
+                            status = "Änderungen verworfen."
+                        }) { Text("Verwerfen") }
+                    }
+                }
+            }
+        }
         OutlinedTextField(
             value = input,
             onValueChange = { input = it },
@@ -750,7 +980,7 @@ private fun AgentScreen(
                     when (mode) {
                         AgentMode.ASK -> "Frage stellen"
                         AgentMode.PLAN -> "Aufgabe für den Plan beschreiben"
-                        AgentMode.BUILD -> "Aufgabe beschreiben"
+                        AgentMode.BUILD -> "Aufgabe beschreiben (ändert Dateien im Projekt)"
                     }
                 )
             },

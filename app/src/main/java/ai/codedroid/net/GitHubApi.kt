@@ -6,6 +6,8 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.io.ByteArrayInputStream
+import java.util.zip.ZipInputStream
 
 data class GitHubRepo(
     val owner: String,
@@ -183,6 +185,54 @@ object GitHubApi {
             JSONObject().put("sha", commitSha)
         )
         return commitSha
+    }
+
+    /** Downloads the Actions run logs (ZIP) and returns the relevant error lines. */
+    fun downloadRunLogs(token: String, owner: String, repo: String, runId: Long): String {
+        val connection = URL("$API/repos/$owner/$repo/actions/runs/$runId/logs")
+            .openConnection() as HttpURLConnection
+        connection.instanceFollowRedirects = false
+        connection.connectTimeout = 20_000
+        connection.readTimeout = 60_000
+        connection.setRequestProperty("Accept", "application/vnd.github+json")
+        if (token.isNotBlank()) connection.setRequestProperty("Authorization", "Bearer $token")
+        val code = connection.responseCode
+        val bytes: ByteArray = when (code) {
+            302, 303, 307, 308 -> {
+                val location = connection.getHeaderField("Location")
+                    ?: throw IllegalStateException("Log-Download ohne Weiterleitung")
+                connection.disconnect()
+                val download = URL(location).openConnection() as HttpURLConnection
+                download.connectTimeout = 20_000
+                download.readTimeout = 60_000
+                val data = download.inputStream.use { it.readBytes() }
+                download.disconnect()
+                data
+            }
+            in 200..299 -> connection.inputStream.use { it.readBytes() }
+            else -> {
+                connection.disconnect()
+                throw IllegalStateException("GitHub HTTP $code beim Log-Download")
+            }
+        }
+        val lines = mutableListOf<String>()
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
+                    val text = zip.readBytes().toString(Charsets.UTF_8)
+                    lines += text.lines()
+                }
+                entry = zip.nextEntry
+            }
+        }
+        val interesting = lines.filter { line ->
+            val lower = line.lowercase()
+            "error" in lower || "failed" in lower || "exception" in lower ||
+                line.contains("e: ") || "unresolved" in lower
+        }
+        val selected = if (interesting.isNotEmpty()) interesting else lines
+        return selected.takeLast(200).joinToString("\n").takeLast(12000)
     }
 
     fun listActionsRuns(token: String, owner: String, repo: String): List<ActionsRun> {
