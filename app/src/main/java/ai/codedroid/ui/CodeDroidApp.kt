@@ -716,6 +716,81 @@ private fun AgentScreen(
 
     /** Streams a model answer into the last assistant message, switching accounts per strategy. */
     suspend fun callModel(promptMessages: List<ChatMessage>): String {
+        // Binary attachments (images/PDF) cannot be read via the embedded
+        // OpenCode generate endpoint, and need a vision-capable model.
+        // Temporarily switch to a vision model of another configured
+        // provider for this answer only; the selection stays unchanged,
+        // so the next message automatically uses the original model again.
+        val binaryAttachments = promptMessages.lastOrNull { it.role == "user" }
+            ?.attachments?.filter { it.text.isBlank() && it.base64.isNotBlank() }
+            ?: emptyList()
+        if (binaryAttachments.isNotEmpty()) {
+            val selectedModel = models.firstOrNull { it.id == settings.selectedModelId }
+            val selectedIsOpenCodeServer = accounts.any {
+                it.providerLabel == settings.selectedProviderLabel &&
+                    it.provider == ProviderKind.OPENCODE_SERVER
+            }
+            val needsSwitch = selectedIsOpenCodeServer ||
+                (binaryAttachments.any { it.isImage } && selectedModel?.isVision != true)
+            if (needsSwitch) {
+                val visionModel = models
+                    .filter { it.isVision && it.providerLabel != settings.selectedProviderLabel }
+                    .filter { model ->
+                        accounts.any {
+                            it.providerLabel == model.providerLabel &&
+                                it.provider != ProviderKind.OPENCODE_SERVER
+                        }
+                    }
+                    .sortedWith(
+                        compareByDescending<ModelInfo> { it.isFree }
+                            .thenBy { it.name.lowercase() }
+                    )
+                    .firstOrNull()
+                val visionAccounts = visionModel?.let { model ->
+                    accounts.filter {
+                        it.providerLabel == model.providerLabel &&
+                            it.provider != ProviderKind.OPENCODE_SERVER
+                    }
+                } ?: emptyList()
+                if (visionModel != null && visionAccounts.isNotEmpty()) {
+                    status = "Anhang braucht ein Vision-Modell — wechsle vorübergehend zu " +
+                        "${visionModel.providerLabel} · ${visionModel.id} …"
+                    var visionError: String? = null
+                    for (visionAccount in visionAccounts) {
+                        try {
+                            val builder = StringBuilder()
+                            withContext(Dispatchers.IO) {
+                                ChatApi.streamChat(
+                                    account = visionAccount,
+                                    modelId = visionModel.id,
+                                    messages = promptMessages,
+                                    settings = settings,
+                                    modelSupportsReasoning = visionModel.supportsReasoning
+                                ) { contentDelta, reasoningDelta ->
+                                    builder.append(contentDelta)
+                                    appendToLast(contentDelta, reasoningDelta)
+                                }
+                            }
+                            status = "Antwort über Vision-Modell " +
+                                "${visionModel.providerLabel} · ${visionModel.id}. " +
+                                "Zurück zu ${settings.selectedProviderLabel} · " +
+                                "${settings.selectedModelId}."
+                            return builder.toString()
+                        } catch (e: Exception) {
+                            if (e is kotlinx.coroutines.CancellationException) throw e
+                            visionError = e.message
+                            setLastContent("")
+                        }
+                    }
+                    status = "Vision-Modell ${visionModel.id} fehlgeschlagen" +
+                        (visionError?.let { " ($it)" } ?: "") +
+                        " — versuche es mit dem gewählten Modell."
+                } else {
+                    status = "Kein Vision-Modell eines anderen Providers verfügbar — " +
+                        "bitte einen weiteren Provider-Account hinzufügen und Modelle neu laden."
+                }
+            }
+        }
         val ordered = orderedAccounts()
         if (ordered.isEmpty()) {
             throw IllegalStateException(
