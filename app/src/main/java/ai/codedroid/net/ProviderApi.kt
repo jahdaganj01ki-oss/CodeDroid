@@ -147,7 +147,7 @@ object ProviderApi {
             item.optJSONArray("supported_parameters")?.let { array ->
                 for (j in 0 until array.length()) supported.add(array.optString(j))
             }
-            all.add(
+            models.add(
                 ModelInfo(
                     id = item.optString("id"),
                     name = item.optString("name", item.optString("id")),
