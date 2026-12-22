@@ -81,8 +81,7 @@ object ProviderApi {
             val cost = item.optJSONArray("cost")?.optJSONObject(0)
             val inputPrice = cost?.optDouble("input", 0.0) ?: 0.0
             val outputPrice = cost?.optDouble("output", 0.0) ?: 0.0
-            val isFree = inputPrice == 0.0 && outputPrice == 0.0 ||
-                modelID.contains("free", ignoreCase = true)
+            val freeById = modelID.contains("free", ignoreCase = true)
             val capabilities = item.optJSONObject("capabilities")
             val modalities = mutableListOf<String>()
             capabilities?.optJSONArray("input")?.let { array ->
@@ -97,11 +96,11 @@ object ProviderApi {
                     name = item.optString("name", modelID),
                     providerLabel = account.providerLabel,
                     contextLength = item.optJSONObject("limit")?.optInt("context", 0) ?: 0,
-                    promptPrice = inputPrice,
-                    completionPrice = outputPrice,
+                    promptPrice = if (freeById) 0.0 else inputPrice,
+                    completionPrice = if (freeById) 0.0 else outputPrice,
                     inputModalities = modalities,
                     supportedParameters = supported,
-                    pricingKnown = cost != null
+                    pricingKnown = cost != null || freeById
                 )
             )
         }
